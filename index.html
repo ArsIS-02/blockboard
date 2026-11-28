@@ -36,6 +36,12 @@ main{max-width:1440px;margin:0 auto;padding:24px}
 .filters{display:grid;grid-template-columns:minmax(220px,2fr) minmax(140px,1fr) minmax(200px,1.4fr) auto;gap:10px;margin-bottom:16px}
 @media(max-width:860px){.filters{grid-template-columns:1fr 1fr}.filters .search{grid-column:1/-1}}
 @media(max-width:640px){.filters{grid-template-columns:1fr}.filters .search{grid-column:auto}}
+.list-controls{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.list-controls label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+.list-controls select{width:auto;min-width:180px}
+.pagination{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;margin-top:16px}
+.page-info{min-width:210px;text-align:center;color:var(--muted);font-size:13px}
+@media(max-width:640px){.list-controls{display:grid;grid-template-columns:1fr 1fr}.list-controls select{width:100%;min-width:0}.page-info{min-width:160px}}
 .tabs{display:flex;gap:4px;margin-bottom:20px;border-bottom:1px solid var(--line);overflow-x:auto}
 .tab{flex-shrink:0;min-height:44px;padding:10px 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
 .tab:hover{color:var(--text)}
@@ -166,10 +172,34 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
         </select>
         <button type="button" class="btn ghost" id="btnResetBlockFilters">Сбросить</button>
       </div>
+      <div class="list-controls">
+        <label>Сортировка
+          <select id="blockSort">
+            <option value="created-desc" selected>Сначала новые</option>
+            <option value="created-asc">Сначала старые</option>
+            <option value="indicator-asc">IOC: по возрастанию</option>
+            <option value="indicator-desc">IOC: по убыванию</option>
+            <option value="expires-asc">Истекают раньше</option>
+            <option value="expires-desc">Истекают позже</option>
+          </select>
+        </label>
+        <label>На странице
+          <select id="blockPageSize">
+            <option value="50" selected>50 записей</option>
+            <option value="100">100 записей</option>
+            <option value="200">200 записей</option>
+          </select>
+        </label>
+      </div>
       <div class="table-wrap"><table id="blocks"><thead><tr>
         <th>Индикатор</th><th>Причина</th><th>Создано</th><th>Истекает</th><th>Статус</th><th></th>
       </tr></thead><tbody></tbody></table></div>
       <div class="empty" id="blocksEmpty" hidden>Активных блокировок нет</div>
+      <div class="pagination" aria-label="Навигация по страницам">
+        <button type="button" class="btn ghost" id="btnPrevBlockPage">← Назад</button>
+        <span class="page-info" id="blocksPageInfo" aria-live="polite"></span>
+        <button type="button" class="btn ghost" id="btnNextBlockPage">Вперёд →</button>
+      </div>
     </section>
   </div>
 
@@ -366,7 +396,7 @@ async function api(path, body){
   return r.json();
 }
 
-let allBlocks = [];
+let allBlocks = [], blockPage = 1;
 function updateBlockSources(){
   const select = $("#blockSource"), selected = select.value;
   const sources = [...new Set(allBlocks.map(b=>b.source).filter(Boolean))]
@@ -375,14 +405,36 @@ function updateBlockSources(){
     sources.map(source=>`<option value="${esc(source)}">${esc(source)}</option>`).join("");
   select.value = sources.includes(selected) ? selected : "";
 }
+function compareBlocks(a, b, sort){
+  const tie = ()=>a.indicator.localeCompare(b.indicator, undefined, {numeric:true,sensitivity:"base"});
+  if (sort.startsWith("indicator")){
+    const result = tie();
+    return sort === "indicator-asc" ? result : -result;
+  }
+  if (sort.startsWith("expires")){
+    if (!a.expires && b.expires) return 1;
+    if (a.expires && !b.expires) return -1;
+    const result = (a.expires||0) - (b.expires||0);
+    return (sort === "expires-asc" ? result : -result) || tie();
+  }
+  const result = (a.created||0) - (b.created||0);
+  return (sort === "created-asc" ? result : -result) || tie();
+}
 function renderBlocks(){
   const query = $("#blockSearch").value.trim().toLowerCase();
   const type = $("#blockType").value, source = $("#blockSource").value;
+  const sort = $("#blockSort").value;
   const blocks = allBlocks.filter(b=>
     (!type || b.itype === type) && (!source || b.source === source) &&
-    (!query || [b.indicator,b.reason,b.source].some(value=>String(value||"").toLowerCase().includes(query))));
+    (!query || [b.indicator,b.reason,b.source].some(value=>String(value||"").toLowerCase().includes(query))))
+    .sort((a,b)=>compareBlocks(a,b,sort));
+  const pageSize = Number($("#blockPageSize").value)||50;
+  const pageCount = Math.max(1, Math.ceil(blocks.length/pageSize));
+  blockPage = Math.min(Math.max(1,blockPage),pageCount);
+  const start = (blockPage-1)*pageSize;
+  const pageBlocks = blocks.slice(start,start+pageSize);
   const tb = $("#blocks tbody"); tb.innerHTML="";
-  for (const b of blocks){
+  for (const b of pageBlocks){
     const tr = document.createElement("tr");
     const err = b.status.includes("error");
     tr.innerHTML = `
@@ -402,13 +454,26 @@ function renderBlocks(){
   $("#blocksEmpty").hidden = blocks.length>0;
   $("#blocksEmpty").textContent = allBlocks.length ?
     "Ничего не найдено. Измените запрос или сбросьте фильтры." : "Активных блокировок нет";
+  $("#blocksPageInfo").textContent = blocks.length ?
+    `Записи ${start+1}–${Math.min(start+pageSize,blocks.length)} · страница ${blockPage} из ${pageCount}` : "Нет записей";
+  $("#btnPrevBlockPage").disabled = !blocks.length || blockPage <= 1;
+  $("#btnNextBlockPage").disabled = !blocks.length || blockPage >= pageCount;
 }
-$("#blockSearch").addEventListener("input", renderBlocks);
-$("#blockType").addEventListener("change", renderBlocks);
-$("#blockSource").addEventListener("change", renderBlocks);
+function resetBlockPageAndRender(){ blockPage=1; renderBlocks(); }
+$("#blockSearch").addEventListener("input", resetBlockPageAndRender);
+$("#blockType").addEventListener("change", resetBlockPageAndRender);
+$("#blockSource").addEventListener("change", resetBlockPageAndRender);
+$("#blockSort").addEventListener("change", resetBlockPageAndRender);
+$("#blockPageSize").addEventListener("change", resetBlockPageAndRender);
+$("#btnPrevBlockPage").onclick = ()=>{
+  if (blockPage>1){ blockPage--; renderBlocks(); $("#blocks").scrollIntoView({block:"start"}); }
+};
+$("#btnNextBlockPage").onclick = ()=>{
+  blockPage++; renderBlocks(); $("#blocks").scrollIntoView({block:"start"});
+};
 $("#btnResetBlockFilters").onclick = ()=>{
   $("#blockSearch").value=""; $("#blockType").value=""; $("#blockSource").value="";
-  renderBlocks(); $("#blockSearch").focus();
+  resetBlockPageAndRender(); $("#blockSearch").focus();
 };
 
 async function load(){
