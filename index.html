@@ -31,6 +31,11 @@ main{max-width:1440px;margin:0 auto;padding:24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:20px;min-width:0}
 .table-wrap{width:100%;overflow-x:auto;overscroll-behavior-x:contain}
 .card h2{font-size:16px;margin-bottom:14px}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.section-head h2{margin:0}
+.filters{display:grid;grid-template-columns:minmax(220px,2fr) minmax(140px,1fr) minmax(200px,1.4fr) auto;gap:10px;margin-bottom:16px}
+@media(max-width:860px){.filters{grid-template-columns:1fr 1fr}.filters .search{grid-column:1/-1}}
+@media(max-width:640px){.filters{grid-template-columns:1fr}.filters .search{grid-column:auto}}
 .tabs{display:flex;gap:4px;margin-bottom:20px;border-bottom:1px solid var(--line);overflow-x:auto}
 .tab{flex-shrink:0;min-height:44px;padding:10px 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
 .tab:hover{color:var(--text)}
@@ -145,7 +150,22 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     </section>
 
     <section class="card">
-      <h2>Активные блокировки</h2>
+      <div class="section-head">
+        <h2>Активные блокировки</h2>
+        <span class="tag" id="blocksCount" aria-live="polite"></span>
+      </div>
+      <div class="filters" role="search" aria-label="Поиск и фильтры блокировок">
+        <input class="search" id="blockSearch" type="search" placeholder="IOC, причина или источник" aria-label="Поиск по индикатору, причине и источнику">
+        <select id="blockType" aria-label="Фильтр по типу">
+          <option value="">Все типы</option>
+          <option value="ip">Только IP</option>
+          <option value="domain">Только домены</option>
+        </select>
+        <select id="blockSource" aria-label="Фильтр по источнику">
+          <option value="">Все источники</option>
+        </select>
+        <button type="button" class="btn ghost" id="btnResetBlockFilters">Сбросить</button>
+      </div>
       <div class="table-wrap"><table id="blocks"><thead><tr>
         <th>Индикатор</th><th>Причина</th><th>Создано</th><th>Истекает</th><th>Статус</th><th></th>
       </tr></thead><tbody></tbody></table></div>
@@ -346,14 +366,23 @@ async function api(path, body){
   return r.json();
 }
 
-async function load(){
-  const d = await api("/api/blocks");
-  const m = $("#mode");
-  if (d.mode === "keenetic"){ m.textContent="● keenetic — боевой режим"; m.className="mode live"; }
-  else { m.textContent="○ dry-run — роутер не подключён"; m.className="mode dry"; }
+let allBlocks = [];
+function updateBlockSources(){
+  const select = $("#blockSource"), selected = select.value;
+  const sources = [...new Set(allBlocks.map(b=>b.source).filter(Boolean))]
+    .sort((a,b)=>a.localeCompare(b, "ru"));
+  select.innerHTML = '<option value="">Все источники</option>' +
+    sources.map(source=>`<option value="${esc(source)}">${esc(source)}</option>`).join("");
+  select.value = sources.includes(selected) ? selected : "";
+}
+function renderBlocks(){
+  const query = $("#blockSearch").value.trim().toLowerCase();
+  const type = $("#blockType").value, source = $("#blockSource").value;
+  const blocks = allBlocks.filter(b=>
+    (!type || b.itype === type) && (!source || b.source === source) &&
+    (!query || [b.indicator,b.reason,b.source].some(value=>String(value||"").toLowerCase().includes(query))));
   const tb = $("#blocks tbody"); tb.innerHTML="";
-  $("#blocksEmpty").hidden = d.blocks.length>0;
-  for (const b of d.blocks){
+  for (const b of blocks){
     const tr = document.createElement("tr");
     const err = b.status.includes("error");
     tr.innerHTML = `
@@ -368,6 +397,28 @@ async function load(){
       </td>`;
     tb.appendChild(tr);
   }
+  $("#blocksCount").textContent = blocks.length === allBlocks.length ?
+    `Записей: ${allBlocks.length}` : `Найдено: ${blocks.length} из ${allBlocks.length}`;
+  $("#blocksEmpty").hidden = blocks.length>0;
+  $("#blocksEmpty").textContent = allBlocks.length ?
+    "Ничего не найдено. Измените запрос или сбросьте фильтры." : "Активных блокировок нет";
+}
+$("#blockSearch").addEventListener("input", renderBlocks);
+$("#blockType").addEventListener("change", renderBlocks);
+$("#blockSource").addEventListener("change", renderBlocks);
+$("#btnResetBlockFilters").onclick = ()=>{
+  $("#blockSearch").value=""; $("#blockType").value=""; $("#blockSource").value="";
+  renderBlocks(); $("#blockSearch").focus();
+};
+
+async function load(){
+  const d = await api("/api/blocks");
+  const m = $("#mode");
+  if (d.mode === "keenetic"){ m.textContent="● keenetic — боевой режим"; m.className="mode live"; }
+  else { m.textContent="○ dry-run — роутер не подключён"; m.className="mode dry"; }
+  allBlocks = Array.isArray(d.blocks) ? d.blocks : [];
+  updateBlockSources();
+  renderBlocks();
   const h = await api("/api/history");
   const hb = $("#history tbody"); hb.innerHTML="";
   for (const e of h.history){
