@@ -24,6 +24,8 @@
 - **Предпросмотр блокировки**: тип IOC, TTL и планируемое действие показываются до
   подтверждения; read-only запрос не меняет SQLite и не обращается к Keenetic
 - Журнал действий, продление блокировок, ручное снятие
+- **Карточка индикатора**: источник, причина, TTL, результат исполнителя, allowlist,
+  локальная история, жизненный цикл и ссылка на поиск событий в Graylog за 30 дней
 - **География блокировок**: топ стран и городов по событиям Graylog (GeoIP-пайплайн
   обогащает события `tool:blockboard`), топ причин, периоды 7/30/90 дней.
   Нужны `BB_GRAYLOG_API`, `BB_GRAYLOG_USER`, `BB_GRAYLOG_PASS` в env
@@ -100,6 +102,7 @@ GELF_PORT=12206
 | POST | `/api/blocks` | новая `{indicator, reason, source, ttl_hours, save}` (`save: true` — записать startup-config сразу; по умолчанию выкл.) |
 | POST | `/api/blocks/<id>/unblock` | снять блокировку; для FP: `{verdict:"false_positive", note}` |
 | POST | `/api/blocks/<id>/extend` | продлить `{hours}` |
+| GET | `/api/indicator/<id>` | read-only карточка IOC, история, lifecycle и Graylog-ссылка |
 | GET | `/api/allowlist` | список исключений |
 | POST | `/api/allowlist` | добавить `{indicator, note}` — IP, CIDR или домен |
 | POST | `/api/allowlist/<id>/delete` | удалить пользовательское исключение |

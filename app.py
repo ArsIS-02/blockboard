@@ -674,6 +674,31 @@ class Handler(BaseHTTPRequestHandler):
             reason = qs.get("reason", [""])[0].replace("'", "").replace('"', "")[:300]
             html = html.replace("__PREFILL_IND__", prefill).replace("__PREFILL_REASON__", reason)
             self._send(200, html)
+        elif re.fullmatch(r"/api/indicator/\d+", p):
+            bid = int(p.rsplit("/", 1)[1])
+            con = db()
+            current = con.execute("SELECT * FROM blocks WHERE id=?", (bid,)).fetchone()
+            if not current:
+                con.close()
+                return self._json({"ok": False, "error": "индикатор не найден"}, 404)
+            indicator = current["indicator"]
+            history = con.execute(
+                "SELECT * FROM history WHERE indicator=? ORDER BY ts DESC LIMIT 100",
+                (indicator,)).fetchall()
+            lifecycle = con.execute(
+                "SELECT * FROM blocks WHERE indicator=? ORDER BY created DESC LIMIT 20",
+                (indicator,)).fetchall()
+            allowed = allowlist_match(con, indicator, current["itype"])
+            con.close()
+            gl_base = GL_API[:-4] if GL_API.endswith("/api") else GL_API.rstrip("/")
+            query = urllib.parse.quote(f'indicator:"{indicator}"')
+            graylog_url = f"{gl_base}/search?q={query}&rangetype=relative&relative=2592000"
+            self._json({"ok": True,
+                        "current": dict(row_block(current), active=bool(current["active"])),
+                        "history": [dict(r) for r in history],
+                        "lifecycle": [dict(row_block(r), active=bool(r["active"])) for r in lifecycle],
+                        "allowlist": dict(allowed) if allowed else None,
+                        "graylog_url": graylog_url})
         elif p == "/api/blocks":
             con = db()
             rows = con.execute("SELECT * FROM blocks WHERE active=1 ORDER BY created DESC").fetchall()

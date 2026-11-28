@@ -56,6 +56,14 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .btn:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .btn.ghost{background:var(--chip);color:var(--text);font-weight:500;padding:6px 12px;font-size:13px}
 .btn.danger{background:rgba(217,45,32,.12);color:var(--bad);font-weight:600;padding:6px 12px;font-size:13px}
+.ioc-link{border:0;background:transparent;color:var(--text);font:inherit;font-weight:600;text-align:left;padding:0;cursor:pointer;overflow-wrap:anywhere}
+.ioc-link:hover{color:var(--accent)}
+.detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+.detail-item{min-width:0;overflow-wrap:anywhere}
+.detail-item .muted{display:block;margin-bottom:2px}
+.detail-section{margin-top:20px}
+.detail-scroll{max-height:280px;overflow:auto}
+@media(max-width:640px){.detail-grid{grid-template-columns:1fr}}
 table{width:100%;border-collapse:collapse}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
 td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -87,11 +95,16 @@ tr:last-child td{border-bottom:none}
 .geobar .cities{width:100%;font-size:12px;color:var(--muted)}
 .geo-grid{display:grid;grid-template-columns:1.2fr 1fr;gap:24px}
 @media(max-width:860px){.geo-grid{grid-template-columns:1fr}}
-dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:24px;width:min(440px,92vw)}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:24px;width:min(440px,92vw);margin:auto;inset:0;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);overflow:auto}
 dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h3{margin-bottom:14px}
+.dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:14px}
+.dialog-head h3{margin:0;min-width:0;overflow-wrap:anywhere}
+.dialog-close{flex:0 0 36px;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--text);font:24px/1 sans-serif;cursor:pointer}
+.dialog-close:hover{border-color:var(--accent);color:var(--accent)}
+.dialog-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-.rowbtns{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.rowbtns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:18px}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 18px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:99}
 .toast.show{opacity:.95}
 @media(max-width:760px){form.add{grid-template-columns:1fr}th:nth-child(4),td:nth-child(4){display:none}}
@@ -182,8 +195,11 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   </div>
 </main>
 
-<dialog id="dlgSettings">
-  <h3>Подключение к Keenetic</h3>
+<dialog id="dlgSettings" aria-labelledby="settingsTitle">
+  <div class="dialog-head">
+    <h3 id="settingsTitle">Подключение к Keenetic</h3>
+    <button type="button" class="dialog-close" data-close-dialog aria-label="Закрыть окно" title="Закрыть">×</button>
+  </div>
   <p class="muted">Пульт исполняет блокировки через RCI API роутера. Пока подключение не настроено, работает режим dry-run — действия только записываются в журнал.</p>
   <form id="setForm">
     <label>Режим</label>
@@ -197,14 +213,40 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     <div class="rowbtns">
       <button type="button" class="btn ghost" id="btnTest">Проверить связь</button>
       <button type="submit" class="btn">Сохранить</button>
-      <button type="button" class="btn ghost" onclick="dlgSettings.close()">Закрыть</button>
+      <button type="button" class="btn ghost" data-close-dialog>Закрыть</button>
     </div>
     <p class="muted" id="testResult"></p>
   </form>
 </dialog>
 
-<dialog id="dlgPreview" style="width:min(580px,92vw)">
-  <h3>Подтверждение блокировки</h3>
+<dialog id="dlgIndicator" aria-labelledby="indicatorTitle" style="width:min(840px,94vw);max-height:90vh;overflow:auto">
+  <div class="dialog-head">
+    <h3 id="indicatorTitle">Карточка индикатора</h3>
+    <button type="button" class="dialog-close" data-close-dialog aria-label="Закрыть окно" title="Закрыть">×</button>
+  </div>
+  <div id="indicatorSummary" class="detail-grid"></div>
+  <p id="indicatorAllow" class="muted" hidden></p>
+  <p><a id="indicatorGraylog" href="#" target="_blank" rel="noopener noreferrer">Найти события индикатора в Graylog за 30 дней ↗</a></p>
+  <section class="detail-section">
+    <h3>История действий</h3>
+    <div class="table-wrap detail-scroll"><table class="hist" id="indicatorHistory"><thead><tr>
+      <th>Время</th><th>Действие</th><th>Кем</th><th>Детали</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+  <section class="detail-section">
+    <h3>Записи блокировки</h3>
+    <div class="table-wrap detail-scroll"><table class="hist" id="indicatorLifecycle"><thead><tr>
+      <th>Создано</th><th>Статус</th><th>Источник</th><th>Причина</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+  <div class="rowbtns"><button type="button" class="btn ghost" id="btnCloseIndicator">Закрыть</button></div>
+</dialog>
+
+<dialog id="dlgPreview" aria-labelledby="previewTitle" style="width:min(580px,92vw)">
+  <div class="dialog-head">
+    <h3 id="previewTitle">Подтверждение блокировки</h3>
+    <button type="button" class="dialog-close" data-close-dialog aria-label="Закрыть окно" title="Закрыть">×</button>
+  </div>
   <div id="previewDetails" style="display:grid;gap:10px;overflow-wrap:anywhere"></div>
   <p class="muted" id="previewWarning" style="color:var(--bad);margin-top:12px"></p>
   <p class="muted" style="margin-top:12px">До нажатия «Подтвердить» база и конфигурация роутера не изменяются.</p>
@@ -214,8 +256,11 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   </div>
 </dialog>
 
-<dialog id="dlgUnblock" style="width:min(580px,92vw)">
-  <h3>Снять блокировку</h3>
+<dialog id="dlgUnblock" aria-labelledby="unblockTitle" style="width:min(580px,92vw)">
+  <div class="dialog-head">
+    <h3 id="unblockTitle">Снять блокировку</h3>
+    <button type="button" class="dialog-close" data-close-dialog aria-label="Закрыть окно" title="Закрыть">×</button>
+  </div>
   <p id="unblockTarget" style="overflow-wrap:anywhere"></p>
   <label for="unblockNote">Комментарий (для False Positive — причина исключения)</label>
   <input id="unblockNote" autocomplete="off" placeholder="Например: легитимный корпоративный сервис">
@@ -230,8 +275,24 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 <script>
 const $ = s => document.querySelector(s);
 const dlgSettings = $("#dlgSettings");
+const dlgIndicator = $("#dlgIndicator");
 const dlgPreview = $("#dlgPreview");
 const dlgUnblock = $("#dlgUnblock");
+
+// Единое поведение окон: заметная кнопка, Escape и клик по затемнённому фону.
+for (const dlg of document.querySelectorAll("dialog")){
+  for (const button of dlg.querySelectorAll("[data-close-dialog]")){
+    button.onclick = ()=>dlg.close();
+  }
+  dlg.addEventListener("click", event=>{
+    if (event.target !== dlg) return;
+    const rect = dlg.getBoundingClientRect();
+    const outside = event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom;
+    if (outside) dlg.close();
+  });
+}
+
 const ACTION = {block:"блок", unblock:"разблок", expire:"снят по TTL", extend:"продлён",
   settings:"настройки", "false-positive":"False Positive",
   "allowlist-add":"добавлено исключение", "allowlist-remove":"удалено исключение"};
@@ -296,7 +357,7 @@ async function load(){
     const tr = document.createElement("tr");
     const err = b.status.includes("error");
     tr.innerHTML = `
-      <td><b>${esc(b.indicator)}</b> <span class="tag ${b.itype}">${b.itype==="ip"?"IP":"домен"}</span></td>
+      <td><button class="ioc-link" data-ioc="${b.id}" title="Открыть карточку индикатора">${esc(b.indicator)}</button> <span class="tag ${b.itype}">${b.itype==="ip"?"IP":"домен"}</span></td>
       <td>${esc(b.reason)||'<span class="muted">—</span>'}${b.source?`<div class="st">${esc(b.source)}</div>`:""}</td>
       <td class="st">${fmt(b.created)}</td>
       <td class="st">${b.expires?fmt(b.expires):"бессрочно"}</td>
@@ -416,8 +477,45 @@ $("#btnConfirmBlock").onclick = async ()=>{
   button.disabled=false;
 };
 
+async function showIndicator(id){
+  const d = await api(`/api/indicator/${id}`);
+  if (!d.ok){ toast("Ошибка: "+d.error); return; }
+  const c = d.current;
+  $("#indicatorTitle").textContent = c.indicator;
+  $("#indicatorSummary").innerHTML = `
+    <div class="detail-item"><span class="muted">Состояние</span><b>${c.active?"Активная блокировка":esc(c.status)}</b></div>
+    <div class="detail-item"><span class="muted">Тип</span>${c.itype==="ip"?"IP-адрес":"Домен"}</div>
+    <div class="detail-item"><span class="muted">Источник</span>${esc(c.source)||"—"}</div>
+    <div class="detail-item"><span class="muted">Причина</span>${esc(c.reason)||"—"}</div>
+    <div class="detail-item"><span class="muted">Создано</span>${fmt(c.created)}</div>
+    <div class="detail-item"><span class="muted">Истекает</span>${c.expires?fmt(c.expires):"бессрочно"}</div>
+    <div class="detail-item" style="grid-column:1/-1"><span class="muted">Последний результат исполнителя</span>${esc(c.executor_msg)||"—"}</div>`;
+  const allow = $("#indicatorAllow");
+  allow.hidden = !d.allowlist;
+  if (d.allowlist) allow.textContent = `В исключениях: ${d.allowlist.note||d.allowlist.indicator} (${d.allowlist.source})`;
+  $("#indicatorGraylog").href = d.graylog_url;
+  const historyBody = $("#indicatorHistory tbody"); historyBody.innerHTML="";
+  for (const event of d.history){
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${fmt(event.ts)}</td><td>${ACTION[event.action]||esc(event.action)}</td>
+      <td>${esc(event.actor)}</td><td>${esc(event.detail)}</td>`;
+    historyBody.appendChild(tr);
+  }
+  const lifecycleBody = $("#indicatorLifecycle tbody"); lifecycleBody.innerHTML="";
+  for (const record of d.lifecycle){
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${fmt(record.created)}</td><td>${record.active?"active":esc(record.status)}</td>
+      <td>${esc(record.source)||"—"}</td><td>${esc(record.reason)||"—"}</td>`;
+    lifecycleBody.appendChild(tr);
+  }
+  dlgIndicator.showModal();
+}
+$("#btnCloseIndicator").onclick = ()=>dlgIndicator.close();
+
 let unblockId = null;
 $("#blocks").onclick = e => {
+  const ioc = e.target.dataset.ioc;
+  if (ioc){ showIndicator(ioc); return; }
   const un = e.target.dataset.un, ext = e.target.dataset.ext;
   if (un){
     unblockId = un;

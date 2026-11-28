@@ -176,3 +176,53 @@ def test_preview_reports_duplicate(tmp_path, monkeypatch):
         assert status == 200
         assert preview["ok"] and not preview["can_block"]
         assert preview["code"] == "duplicate"
+
+
+def test_indicator_details_are_read_only(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        indicator = "203.0.113.88"
+        _, created = request(port, token, "/api/blocks", {
+            "indicator": indicator, "reason": "карточка IOC", "source": "feedpipe:test"})
+        _, blocks_before = request(port, token, "/api/blocks")
+        _, history_before = request(port, token, "/api/history")
+
+        status, details = request(port, token, f"/api/indicator/{created['id']}")
+        assert status == 200 and details["ok"]
+        assert details["current"]["indicator"] == indicator
+        assert details["current"]["active"] is True
+        assert details["current"]["source"] == "feedpipe:test"
+        assert details["current"]["reason"] == "карточка IOC"
+        assert len(details["lifecycle"]) == 1
+        assert [event["action"] for event in details["history"]] == ["block"]
+        assert "graylog" in details["graylog_url"]
+        assert "indicator%3A%22" in details["graylog_url"]
+        assert details["allowlist"] is None
+
+        _, blocks_after = request(port, token, "/api/blocks")
+        _, history_after = request(port, token, "/api/history")
+        assert blocks_after["blocks"] == blocks_before["blocks"]
+        assert history_after["history"] == history_before["history"]
+
+
+def test_indicator_details_include_false_positive(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        indicator = "203.0.113.89"
+        _, created = request(port, token, "/api/blocks", {"indicator": indicator})
+        _, unblocked = request(port, token, f"/api/blocks/{created['id']}/unblock", {
+            "verdict": "false_positive", "note": "разобрано"})
+        assert unblocked["allowlisted"]
+
+        status, details = request(port, token, f"/api/indicator/{created['id']}")
+        assert status == 200
+        assert details["current"]["active"] is False
+        assert details["allowlist"]["source"] == "false-positive"
+        assert details["allowlist"]["note"] == "разобрано"
+        actions = {event["action"] for event in details["history"]}
+        assert {"block", "unblock", "false-positive"} <= actions
+
+
+def test_indicator_details_unknown_id_returns_404(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        status, result = request(port, token, "/api/indicator/999999")
+        assert status == 404
+        assert not result["ok"]
