@@ -36,6 +36,13 @@ main{max-width:1440px;margin:0 auto;padding:24px}
 .filters{display:grid;grid-template-columns:minmax(220px,2fr) minmax(140px,1fr) minmax(200px,1.4fr) auto;gap:10px;margin-bottom:16px}
 @media(max-width:860px){.filters{grid-template-columns:1fr 1fr}.filters .search{grid-column:1/-1}}
 @media(max-width:640px){.filters{grid-template-columns:1fr}.filters .search{grid-column:auto}}
+.quick-filters{display:flex;flex-wrap:wrap;gap:8px;margin:-4px 0 16px}
+.quick-filter{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:7px 11px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.quick-filter:hover{border-color:var(--accent)}
+.quick-filter.active{border-color:var(--accent);background:rgba(230,126,53,.12);color:var(--accent)}
+.quick-filter:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.quick-count{padding:1px 7px;border-radius:999px;background:var(--card);color:var(--muted);font-size:12px;font-weight:600}
+.quick-filter.active .quick-count{color:var(--accent)}
 .list-controls{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin-bottom:16px}
 .list-controls label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .list-controls select{width:auto;min-width:180px}
@@ -171,6 +178,12 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
           <option value="">Все источники</option>
         </select>
         <button type="button" class="btn ghost" id="btnResetBlockFilters">Сбросить</button>
+      </div>
+      <div class="quick-filters" aria-label="Операционные фильтры">
+        <button type="button" class="quick-filter" data-block-state="error" aria-pressed="false">Ошибки Keenetic <span class="quick-count">0</span></button>
+        <button type="button" class="quick-filter" data-block-state="expiring" aria-pressed="false">Истекают за 24 ч <span class="quick-count">0</span></button>
+        <button type="button" class="quick-filter" data-block-state="permanent" aria-pressed="false">Бессрочные <span class="quick-count">0</span></button>
+        <button type="button" class="quick-filter" data-block-state="today" aria-pressed="false">Добавлены сегодня <span class="quick-count">0</span></button>
       </div>
       <div class="list-controls">
         <label>Сортировка
@@ -396,7 +409,8 @@ async function api(path, body){
   return r.json();
 }
 
-let allBlocks = [], blockPage = 1;
+let allBlocks = [], blockPage = 1, blockState = "";
+const BLOCK_STATES = ["error","expiring","permanent","today"];
 function updateBlockSources(){
   const select = $("#blockSource"), selected = select.value;
   const sources = [...new Set(allBlocks.map(b=>b.source).filter(Boolean))]
@@ -420,12 +434,37 @@ function compareBlocks(a, b, sort){
   const result = (a.created||0) - (b.created||0);
   return (sort === "created-asc" ? result : -result) || tie();
 }
+function matchesBlockState(b, state, now, todayStart){
+  if (state === "error") return String(b.status||"").includes("error");
+  if (state === "expiring") return b.expires && b.expires > now && b.expires <= now+86400;
+  if (state === "permanent") return !b.expires;
+  if (state === "today") return b.created >= todayStart;
+  return true;
+}
+function updateBlockStateButtons(now, todayStart){
+  const counts = Object.fromEntries(BLOCK_STATES.map(state=>[state,0]));
+  for (const b of allBlocks){
+    for (const state of BLOCK_STATES){
+      if (matchesBlockState(b,state,now,todayStart)) counts[state]++;
+    }
+  }
+  for (const button of document.querySelectorAll("[data-block-state]")){
+    const state = button.dataset.blockState, active = blockState === state;
+    button.querySelector(".quick-count").textContent = counts[state];
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
 function renderBlocks(){
   const query = $("#blockSearch").value.trim().toLowerCase();
   const type = $("#blockType").value, source = $("#blockSource").value;
-  const sort = $("#blockSort").value;
+  const sort = $("#blockSort").value, now = Date.now()/1000;
+  const today = new Date(); today.setHours(0,0,0,0);
+  const todayStart = today.getTime()/1000;
+  updateBlockStateButtons(now,todayStart);
   const blocks = allBlocks.filter(b=>
     (!type || b.itype === type) && (!source || b.source === source) &&
+    (!blockState || matchesBlockState(b,blockState,now,todayStart)) &&
     (!query || [b.indicator,b.reason,b.source].some(value=>String(value||"").toLowerCase().includes(query))))
     .sort((a,b)=>compareBlocks(a,b,sort));
   const pageSize = Number($("#blockPageSize").value)||50;
@@ -460,6 +499,12 @@ function renderBlocks(){
   $("#btnNextBlockPage").disabled = !blocks.length || blockPage >= pageCount;
 }
 function resetBlockPageAndRender(){ blockPage=1; renderBlocks(); }
+for (const button of document.querySelectorAll("[data-block-state]")){
+  button.onclick = ()=>{
+    blockState = blockState === button.dataset.blockState ? "" : button.dataset.blockState;
+    resetBlockPageAndRender();
+  };
+}
 $("#blockSearch").addEventListener("input", resetBlockPageAndRender);
 $("#blockType").addEventListener("change", resetBlockPageAndRender);
 $("#blockSource").addEventListener("change", resetBlockPageAndRender);
@@ -472,7 +517,7 @@ $("#btnNextBlockPage").onclick = ()=>{
   blockPage++; renderBlocks(); $("#blocks").scrollIntoView({block:"start"});
 };
 $("#btnResetBlockFilters").onclick = ()=>{
-  $("#blockSearch").value=""; $("#blockType").value=""; $("#blockSource").value="";
+  $("#blockSearch").value=""; $("#blockType").value=""; $("#blockSource").value=""; blockState="";
   resetBlockPageAndRender(); $("#blockSearch").focus();
 };
 

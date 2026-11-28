@@ -125,6 +125,8 @@ def set_setting(con, key, value):
 # ---------------------------------------------------------------- Graylog
 
 GL_API = os.environ.get("BB_GRAYLOG_API", "https://graylog.apps.monitoring.test/api")
+GL_WEB_URL = os.environ.get(
+    "BB_GRAYLOG_WEB_URL", GL_API[:-4] if GL_API.endswith("/api") else GL_API).rstrip("/")
 GL_USER = os.environ.get("BB_GRAYLOG_USER", "")
 GL_PASS = os.environ.get("BB_GRAYLOG_PASS", "")
 
@@ -690,9 +692,8 @@ class Handler(BaseHTTPRequestHandler):
                 (indicator,)).fetchall()
             allowed = allowlist_match(con, indicator, current["itype"])
             con.close()
-            gl_base = GL_API[:-4] if GL_API.endswith("/api") else GL_API.rstrip("/")
             query = urllib.parse.quote(f'indicator:"{indicator}"')
-            graylog_url = f"{gl_base}/search?q={query}&rangetype=relative&relative=2592000"
+            graylog_url = f"{GL_WEB_URL}/search?q={query}&rangetype=relative&relative=2592000"
             self._json({"ok": True,
                         "current": dict(row_block(current), active=bool(current["active"])),
                         "history": [dict(r) for r in history],

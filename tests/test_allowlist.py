@@ -180,6 +180,7 @@ def test_preview_reports_duplicate(tmp_path, monkeypatch):
 
 def test_indicator_details_are_read_only(tmp_path, monkeypatch):
     with running_server(tmp_path, monkeypatch) as (port, token):
+        monkeypatch.setattr(app, "GL_WEB_URL", "https://graylog.example.test")
         indicator = "203.0.113.88"
         _, created = request(port, token, "/api/blocks", {
             "indicator": indicator, "reason": "карточка IOC", "source": "feedpipe:test"})
@@ -194,8 +195,9 @@ def test_indicator_details_are_read_only(tmp_path, monkeypatch):
         assert details["current"]["reason"] == "карточка IOC"
         assert len(details["lifecycle"]) == 1
         assert [event["action"] for event in details["history"]] == ["block"]
-        assert "graylog" in details["graylog_url"]
+        assert details["graylog_url"].startswith("https://graylog.example.test/search?")
         assert "indicator%3A%22" in details["graylog_url"]
+        assert "host.containers.internal" not in details["graylog_url"]
         assert details["allowlist"] is None
 
         _, blocks_after = request(port, token, "/api/blocks")
