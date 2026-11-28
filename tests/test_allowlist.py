@@ -1,0 +1,131 @@
+import json
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import app
+
+
+def request(port, token, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data,
+        headers={"Content-Type": "application/json", "Cookie": f"bb_session={token}"},
+        method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+@contextmanager
+def running_server(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "blockboard.db"))
+    monkeypatch.setattr(app, "send_gelf", lambda *args, **kwargs: None)
+    monkeypatch.setattr(app, "apply_block", lambda *args, **kwargs: (True, "test block"))
+    monkeypatch.setattr(app, "apply_unblock", lambda *args, **kwargs: (True, "test unblock"))
+    token = "allowlist-test-session"
+    monkeypatch.setitem(app.SESSIONS, token, time.time() + 3600)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, token
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_default_allowlist_matches_cidr_and_subdomains(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "blockboard.db"))
+    con = app.db()
+    assert app.allowlist_match(con, "192.168.1.137", "ip")["source"] == "protected"
+    assert app.allowlist_match(con, "10.20.30.40", "ip")["source"] == "protected"
+    assert app.allowlist_match(con, "graylog.apps.monitoring.test", "domain")["indicator"] == "monitoring.test"
+    assert app.allowlist_match(con, "dc.arsentyev.local", "domain")["indicator"] == "arsentyev.local"
+    assert app.allowlist_match(con, "203.0.113.10", "ip") is None
+    assert app.allowlist_match(con, "evil.example.com", "domain") is None
+    con.close()
+
+
+def test_parse_allowlist_rule_normalizes_network():
+    assert app.parse_allowlist_rule(" 192.168.1.10/24 ") == ("192.168.1.0/24", "network")
+    assert app.parse_allowlist_rule("Example.COM") == ("example.com", "domain")
+    assert app.parse_allowlist_rule("203.0.113.7") == ("203.0.113.7", "ip")
+    assert app.parse_allowlist_rule("не индикатор") == (None, None)
+
+
+def test_manual_allowlist_rejects_block_and_can_be_removed(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        status, created = request(port, token, "/api/allowlist", {
+            "indicator": "198.51.100.15/24", "note": "тестовая подсеть"})
+        assert status == 200 and created["ok"]
+        assert created["indicator"] == "198.51.100.0/24"
+
+        status, rejected = request(port, token, "/api/blocks", {
+            "indicator": "198.51.100.8", "reason": "должен быть пропущен"})
+        assert status == 409
+        assert rejected["code"] == "allowlisted"
+        assert not rejected["ok"]
+
+        status, deleted = request(
+            port, token, f"/api/allowlist/{created['id']}/delete", {})
+        assert status == 200 and deleted["ok"]
+
+        status, accepted = request(port, token, "/api/blocks", {
+            "indicator": "198.51.100.8", "reason": "после удаления исключения"})
+        assert status == 200 and accepted["ok"]
+
+
+def test_protected_allowlist_rule_cannot_be_deleted(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        status, data = request(port, token, "/api/allowlist")
+        assert status == 200
+        protected = next(rule for rule in data["allowlist"] if rule["source"] == "protected")
+        status, result = request(
+            port, token, f"/api/allowlist/{protected['id']}/delete", {})
+        assert status == 409
+        assert "нельзя удалить" in result["error"]
+
+
+def test_false_positive_unblock_prevents_future_reblock(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        indicator = "203.0.113.44"
+        status, blocked = request(port, token, "/api/blocks", {
+            "indicator": indicator, "reason": "проверка FP"})
+        assert status == 200 and blocked["ok"]
+
+        status, result = request(
+            port, token, f"/api/blocks/{blocked['id']}/unblock",
+            {"verdict": "false_positive", "note": "легитимный сервис"})
+        assert status == 200 and result["ok"] and result["allowlisted"]
+
+        status, rules = request(port, token, "/api/allowlist")
+        fp = next(rule for rule in rules["allowlist"] if rule["indicator"] == indicator)
+        assert fp["source"] == "false-positive"
+        assert fp["note"] == "легитимный сервис"
+
+        status, rejected = request(port, token, "/api/blocks", {
+            "indicator": indicator, "source": "feedpipe:test"})
+        assert status == 409
+        assert rejected["code"] == "allowlisted"
+
+
+def test_regular_unblock_does_not_create_exception(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        indicator = "203.0.113.45"
+        _, blocked = request(port, token, "/api/blocks", {"indicator": indicator})
+        status, result = request(
+            port, token, f"/api/blocks/{blocked['id']}/unblock", {})
+        assert status == 200 and result["ok"] and not result["allowlisted"]
+
+        status, accepted = request(port, token, "/api/blocks", {"indicator": indicator})
+        assert status == 200 and accepted["ok"]

@@ -14,6 +14,7 @@ ENV:
   FP_TTL_HOURS    — TTL блокировки, часов (168 = 7 суток)
   FP_MAX_AGE_DAYS — не брать IOC, не обновлявшиеся дольше N дней (30)
   FP_MAX_PER_RUN  — потолок новых блокировок за прогон (50)
+  FP_HTTP_TIMEOUT — ожидание ответа BlockBoard, секунд (120)
   FP_DRY          — 1: только показать, что было бы заблокировано
 """
 import ipaddress
@@ -34,6 +35,7 @@ MIN_CONF = int(os.environ.get("FP_MIN_CONF", "80"))
 TTL_HOURS = float(os.environ.get("FP_TTL_HOURS", "168"))
 MAX_AGE = int(os.environ.get("FP_MAX_AGE_DAYS", "30")) * 86400
 MAX_PER_RUN = int(os.environ.get("FP_MAX_PER_RUN", "50"))
+HTTP_TIMEOUT = int(os.environ.get("FP_HTTP_TIMEOUT", "120"))
 DRY = os.environ.get("FP_DRY", "") == "1"
 
 DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -101,7 +103,7 @@ class BB:
         if self.token:
             req.add_header("Cookie", f"bb_session={self.token}")
         try:
-            with self.opener.open(req, timeout=30) as r:
+            with self.opener.open(req, timeout=HTTP_TIMEOUT) as r:
                 setc = r.headers.get("Set-Cookie", "")
                 m = cookies.SimpleCookie(setc)
                 if "bb_session" in m:

@@ -40,6 +40,15 @@ main{max-width:1440px;margin:0 auto;padding:24px}
 #history{min-width:760px}
 #history th,#history td{overflow-wrap:anywhere;word-break:break-word}
 form.add{display:grid;grid-template-columns:2fr 1fr 2fr auto;gap:10px}
+form.allow{grid-template-columns:2fr 3fr auto}
+#allowlist{table-layout:fixed;min-width:900px}
+#allowlist th,#allowlist td{overflow-wrap:anywhere;word-break:break-word}
+#allowlist th:nth-child(1){width:22%}
+#allowlist th:nth-child(2){width:10%}
+#allowlist th:nth-child(3){width:31%}
+#allowlist th:nth-child(4){width:13%}
+#allowlist th:nth-child(5){width:14%}
+#allowlist th:nth-child(6){width:10%}
 input,select,textarea{background:var(--input);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 12px;font:inherit;width:100%}
 input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .btn{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
@@ -100,6 +109,7 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   <nav class="tabs" role="tablist" aria-label="Разделы BlockBoard">
     <button class="tab active" id="tab-btn-blocks" role="tab" aria-selected="true" aria-controls="panel-blocks" data-tab="blocks">Блокировка и разблокировка</button>
     <button class="tab" id="tab-btn-geo" role="tab" aria-selected="false" aria-controls="panel-geo" data-tab="geo" tabindex="-1">География блокировок</button>
+    <button class="tab" id="tab-btn-allowlist" role="tab" aria-selected="false" aria-controls="panel-allowlist" data-tab="allowlist" tabindex="-1">Исключения</button>
     <button class="tab" id="tab-btn-history" role="tab" aria-selected="false" aria-controls="panel-history" data-tab="history" tabindex="-1">Журнал действий</button>
   </nav>
 
@@ -143,6 +153,24 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     </section>
   </div>
 
+  <div class="tab-panel" id="panel-allowlist" role="tabpanel" aria-labelledby="tab-btn-allowlist" hidden>
+    <section class="card">
+      <h2>Добавить исключение</h2>
+      <p class="muted" style="margin-bottom:12px">IP, подсеть CIDR или домен. Исключение для домена защищает также его поддомены. Новые блокировки таких индикаторов будут отклонены.</p>
+      <form class="add allow" id="allowForm">
+        <input name="indicator" placeholder="192.168.1.10, 10.0.0.0/8 или example.com" required autocomplete="off">
+        <input name="note" placeholder="Почему индикатор нельзя блокировать" autocomplete="off">
+        <button class="btn" type="submit">Добавить</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Allowlist</h2>
+      <div class="table-wrap"><table id="allowlist"><thead><tr>
+        <th>Индикатор</th><th>Тип</th><th>Комментарий</th><th>Источник</th><th>Создано</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+  </div>
+
   <div class="tab-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-btn-history" hidden>
     <section class="card">
       <h2>Журнал действий</h2>
@@ -174,11 +202,26 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   </form>
 </dialog>
 
+<dialog id="dlgUnblock" style="width:min(580px,92vw)">
+  <h3>Снять блокировку</h3>
+  <p id="unblockTarget" style="overflow-wrap:anywhere"></p>
+  <label for="unblockNote">Комментарий (для False Positive — причина исключения)</label>
+  <input id="unblockNote" autocomplete="off" placeholder="Например: легитимный корпоративный сервис">
+  <div class="rowbtns" style="flex-wrap:wrap">
+    <button type="button" class="btn ghost" id="btnCancelUnblock">Отмена</button>
+    <button type="button" class="btn danger" id="btnConfirmUnblock">Просто снять</button>
+    <button type="button" class="btn" id="btnConfirmFP">False Positive + исключение</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast"></div>
 <script>
 const $ = s => document.querySelector(s);
 const dlgSettings = $("#dlgSettings");
-const ACTION = {block:"блок", unblock:"разблок", expire:"снят по TTL", extend:"продлён", settings:"настройки"};
+const dlgUnblock = $("#dlgUnblock");
+const ACTION = {block:"блок", unblock:"разблок", expire:"снят по TTL", extend:"продлён",
+  settings:"настройки", "false-positive":"False Positive",
+  "allowlist-add":"добавлено исключение", "allowlist-remove":"удалено исключение"};
 
 // вкладки основных разделов
 const tabButtons = [...document.querySelectorAll('[role="tab"][data-tab]')];
@@ -247,7 +290,7 @@ async function load(){
       <td class="st ${err?"err":""}">${esc(b.executor_msg)}</td>
       <td style="white-space:nowrap">
         <button class="btn ghost" data-ext="${b.id}">+24ч</button>
-        <button class="btn danger" data-un="${b.id}">Снять</button>
+        <button class="btn danger" data-un="${b.id}" data-indicator="${esc(b.indicator)}">Снять</button>
       </td>`;
     tb.appendChild(tr);
   }
@@ -261,6 +304,25 @@ async function load(){
   }
 }
 function esc(s){ return String(s??"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+// ---- исключения из блокировок
+const ALLOW_TYPE = {ip:"IP",domain:"домен + поддомены",network:"подсеть"};
+const ALLOW_SOURCE = {protected:"встроенное",manual:"вручную","false-positive":"False Positive"};
+async function loadAllowlist(){
+  const d = await api("/api/allowlist");
+  const tb = $("#allowlist tbody"); tb.innerHTML="";
+  for (const rule of d.allowlist){
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><b>${esc(rule.indicator)}</b></td>
+      <td>${ALLOW_TYPE[rule.itype]||esc(rule.itype)}</td>
+      <td>${esc(rule.note)||'<span class="muted">—</span>'}</td>
+      <td><span class="tag">${ALLOW_SOURCE[rule.source]||esc(rule.source)}</span></td>
+      <td class="st">${fmt(rule.created)}</td>
+      <td>${rule.source==="protected"?'<span class="st">защищено</span>':
+        `<button class="btn danger" data-del-allow="${rule.id}" data-indicator="${esc(rule.indicator)}">Удалить</button>`}</td>`;
+    tb.appendChild(tr);
+  }
+}
 
 // ---- география блокировок
 const CC_RU = {US:"США",CN:"Китай",HK:"Гонконг",RU:"Россия",DE:"Германия",NL:"Нидерланды",
@@ -314,10 +376,52 @@ $("#addForm").onsubmit = async e => {
   else toast("Ошибка: "+(r.error||r.executor_msg));
 };
 
-$("#blocks").onclick = async e => {
+let unblockId = null;
+$("#blocks").onclick = e => {
   const un = e.target.dataset.un, ext = e.target.dataset.ext;
-  if (un){ const r = await api(`/api/blocks/${un}/unblock`, {}); toast(r.executor_msg||r.error); load(); }
-  if (ext){ await api(`/api/blocks/${ext}/extend`, {hours:24}); toast("Продлено на 24 часа"); load(); }
+  if (un){
+    unblockId = un;
+    $("#unblockTarget").innerHTML = `Индикатор: <b>${esc(e.target.dataset.indicator)}</b>`;
+    $("#unblockNote").value = "";
+    dlgUnblock.showModal();
+  }
+  if (ext){
+    api(`/api/blocks/${ext}/extend`, {hours:24}).then(()=>{
+      toast("Продлено на 24 часа"); load();
+    });
+  }
+};
+$("#btnCancelUnblock").onclick = ()=>dlgUnblock.close();
+async function runUnblock(falsePositive){
+  if (!unblockId) return;
+  const body = falsePositive ?
+    {verdict:"false_positive",note:$("#unblockNote").value} : {};
+  const r = await api(`/api/blocks/${unblockId}/unblock`, body);
+  if (!r.ok){ toast("Ошибка: "+(r.error||r.executor_msg)); return; }
+  dlgUnblock.close();
+  toast(r.allowlisted ? "Снято и добавлено в исключения" : (r.executor_msg||"Блокировка снята"));
+  await load();
+  if (r.allowlisted) await loadAllowlist();
+}
+$("#btnConfirmUnblock").onclick = ()=>runUnblock(false);
+$("#btnConfirmFP").onclick = ()=>runUnblock(true);
+
+$("#allowForm").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target;
+  const r = await api("/api/allowlist", {indicator:f.indicator.value,note:f.note.value});
+  if (r.ok){
+    toast("Исключение добавлено: "+r.indicator);
+    f.reset();
+    await loadAllowlist();
+  } else toast("Ошибка: "+r.error);
+};
+$("#allowlist").onclick = async e => {
+  const id = e.target.dataset.delAllow;
+  if (!id || !window.confirm(`Удалить исключение ${e.target.dataset.indicator}?`)) return;
+  const r = await api(`/api/allowlist/${id}/delete`, {});
+  toast(r.ok ? "Исключение удалено" : "Ошибка: "+r.error);
+  if (r.ok) await loadAllowlist();
 };
 
 $("#btnSettings").onclick = async () => {
@@ -351,7 +455,7 @@ $("#btnLogout").onclick = async () => { await api("/api/logout", {}); location.h
 const pre = "__PREFILL_IND__", preReason = "__PREFILL_REASON__";
 if (pre && !pre.startsWith("__")){ $("#addForm").indicator.value = pre; $("#addForm").reason.value = preReason; $("#addForm").indicator.focus(); }
 
-load(); loadGeo(); setInterval(load, 30000); setInterval(loadGeo, 300000);
+load(); loadAllowlist(); loadGeo(); setInterval(load, 30000); setInterval(loadGeo, 300000);
 </script>
 </body>
 </html>

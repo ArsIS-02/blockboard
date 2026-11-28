@@ -47,14 +47,43 @@ SESSIONS = {}          # token -> expiry ts
 SESSION_TTL = 12 * 3600
 DOMAIN_RE = re.compile(r"^([a-z0-9](-?[a-z0-9])*\.)+[a-z]{2,}$", re.I)
 
+# Встроенные правила добавляются один раз и не удаляются через API. Сети
+# документации (203.0.113.0/24 и др.) сюда не входят: они используются тестами.
+DEFAULT_ALLOWLIST = [
+    ("10.0.0.0/8", "network", "Приватная сеть RFC1918"),
+    ("172.16.0.0/12", "network", "Приватная сеть RFC1918"),
+    ("192.168.0.0/16", "network", "Локальная сеть лаборатории RFC1918"),
+    ("127.0.0.0/8", "network", "Loopback"),
+    ("169.254.0.0/16", "network", "Link-local"),
+    ("100.64.0.0/10", "network", "Carrier-grade NAT"),
+    ("224.0.0.0/4", "network", "Multicast"),
+    ("::1/128", "network", "IPv6 loopback"),
+    ("fc00::/7", "network", "IPv6 unique local"),
+    ("fe80::/10", "network", "IPv6 link-local"),
+    ("ff00::/8", "network", "IPv6 multicast"),
+    ("monitoring.test", "domain", "Инфраструктура monitoring.test и поддомены"),
+    ("arsentyev.local", "domain", "Домен arsentyev.local и поддомены"),
+]
+
 # ---------------------------------------------------------------- БД
 
 def db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA busy_timeout=30000")
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=30000")
+    # PRAGMA journal_mode=WAL может столкнуться с одновременной инициализацией
+    # из другого HTTP-потока и не всегда учитывает busy_timeout.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() or time.monotonic() >= deadline:
+                con.close()
+                raise
+            time.sleep(0.05)
     con.execute("""CREATE TABLE IF NOT EXISTS blocks(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         indicator TEXT NOT NULL, itype TEXT NOT NULL,
@@ -68,6 +97,17 @@ def db():
         actor TEXT DEFAULT '', detail TEXT DEFAULT '')""")
     con.execute("""CREATE TABLE IF NOT EXISTS settings(
         key TEXT PRIMARY KEY, value TEXT DEFAULT '')""")
+    con.execute("""CREATE TABLE IF NOT EXISTS allowlist(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        indicator TEXT NOT NULL UNIQUE, itype TEXT NOT NULL,
+        note TEXT DEFAULT '', source TEXT DEFAULT 'manual',
+        created REAL NOT NULL, actor TEXT DEFAULT '')""")
+    if not con.execute("SELECT 1 FROM settings WHERE key='allowlist_seeded_v1'").fetchone():
+        con.executemany(
+            "INSERT OR IGNORE INTO allowlist(indicator,itype,note,source,created,actor) "
+            "VALUES(?,?,?,'protected',?,'blockboard')",
+            [(indicator, itype, note, time.time()) for indicator, itype, note in DEFAULT_ALLOWLIST])
+        con.execute("INSERT INTO settings(key,value) VALUES('allowlist_seeded_v1','1')")
     con.commit()
     return con
 
@@ -351,6 +391,40 @@ def detect_type(indicator):
     return None
 
 
+def parse_allowlist_rule(value):
+    """Возвращает нормализованные (indicator, itype) для IP, CIDR или домена."""
+    value = (value or "").strip().lower()
+    if "/" in value:
+        try:
+            return str(ipaddress.ip_network(value, strict=False)), "network"
+        except ValueError:
+            return None, None
+    itype = detect_type(value)
+    return (value, itype) if itype else (None, None)
+
+
+def allowlist_match(con, indicator, itype):
+    """Находит исключение: точное, CIDR для IP, домен и его поддомены."""
+    rules = con.execute(
+        "SELECT * FROM allowlist WHERE itype=? OR itype='network' ORDER BY id",
+        (itype,)).fetchall()
+    for rule in rules:
+        if rule["indicator"] == indicator:
+            return rule
+        if rule["itype"] == "network" and itype == "ip":
+            try:
+                network = ipaddress.ip_network(rule["indicator"], strict=False)
+                address = ipaddress.ip_address(indicator)
+                if address.version == network.version and address in network:
+                    return rule
+            except ValueError:
+                continue
+        elif rule["itype"] == "domain" and itype == "domain":
+            if indicator.endswith("." + rule["indicator"]):
+                return rule
+    return None
+
+
 def get_executor(con):
     """Возвращает (клиент Keenetic, mode) или (None, 'dryrun').
 
@@ -381,38 +455,43 @@ def get_executor(con):
 
 
 _EXECUTOR_CACHE = {"key": None, "client": None}
+# Keenetic и кешируемая RCI-сессия не потокобезопасны. Операции сериализуем,
+# но SQLite-транзакцию до входа в этот lock обязательно завершаем.
+_EXECUTOR_LOCK = threading.RLock()
 
 
 def apply_block(con, indicator, itype, save=True):
-    """Блокировка. Для IP вызывать ПОСЛЕ записи в БД — ACL строится из БД.
+    """Блокировка. Для IP вызывать ПОСЛЕ COMMIT записи в БД — ACL строится из БД.
     save=False — изменения действуют до перезагрузки роутера, но не пишутся
     в startup-config (автоматические прогоны feedpipe: 50 доменов за раз =
     50 «configuration saved» в syslog). Персистентность даёт дневной
     reconcile в sweeper()."""
-    k, mode = get_executor(con)
-    if not k:
-        return True, "dry-run: действие записано, роутер не подключён"
-    try:
-        if itype == "domain":
-            k.block_domain(indicator, save=save)
-            return True, f"keenetic: {indicator} → 0.0.0.0 (DNS)"
-        return sync_router_acl(con, k, save=save)
-    except KeeneticError as e:
-        return False, f"keenetic: ошибка — {e}"
+    with _EXECUTOR_LOCK:
+        k, mode = get_executor(con)
+        if not k:
+            return True, "dry-run: действие записано, роутер не подключён"
+        try:
+            if itype == "domain":
+                k.block_domain(indicator, save=save)
+                return True, f"keenetic: {indicator} → 0.0.0.0 (DNS)"
+            return sync_router_acl(con, k, save=save)
+        except KeeneticError as e:
+            return False, f"keenetic: ошибка — {e}"
 
 
 def apply_unblock(con, indicator, itype, save=True):
-    """Снятие блокировки. Для IP вызывать ПОСЛЕ обновления БД."""
-    k, mode = get_executor(con)
-    if not k:
-        return True, "dry-run: действие записано, роутер не подключён"
-    try:
-        if itype == "domain":
-            k.unblock_domain(indicator, save=save)
-            return True, f"keenetic: {indicator} разблокирован (DNS)"
-        return sync_router_acl(con, k, save=save)
-    except KeeneticError as e:
-        return False, f"keenetic: ошибка — {e}"
+    """Снятие блокировки. Для IP вызывать ПОСЛЕ COMMIT обновления БД."""
+    with _EXECUTOR_LOCK:
+        k, mode = get_executor(con)
+        if not k:
+            return True, "dry-run: действие записано, роутер не подключён"
+        try:
+            if itype == "domain":
+                k.unblock_domain(indicator, save=save)
+                return True, f"keenetic: {indicator} разблокирован (DNS)"
+            return sync_router_acl(con, k, save=save)
+        except KeeneticError as e:
+            return False, f"keenetic: ошибка — {e}"
 
 
 def sync_router_acl(con, k, save=True):
@@ -455,22 +534,25 @@ def daily_reconcile(con):
 
     Именно этот save делает персистентными автоматические блокировки feedpipe,
     которые применяются без save. Один save в день вместо ~50 в час."""
-    k, mode = get_executor(con)
-    if not k:
-        return
-    try:
-        added, removed = reconcile_domains(con, k)
-        ok, msg = sync_router_acl(con, k, save=False)
-        k.save_config()
-        detail = f"домены +{added}/-{removed}; {msg}"
-        log_history(con, "daily-save", "-", "blockboard", detail)
-        send_gelf("BlockBoard: дневное согласование и сохранение конфигурации",
-                  action="daily-save", result=detail)
-        print(f"daily reconcile: {detail}")
-    except KeeneticError as e:
-        log_history(con, "daily-save", "-", "blockboard", f"ошибка: {e}")
-        send_gelf(f"BlockBoard: ошибка дневного сохранения — {e}", level=3,
-                  action="daily-save", result=str(e))
+    with _EXECUTOR_LOCK:
+        k, mode = get_executor(con)
+        if not k:
+            return
+        try:
+            added, removed = reconcile_domains(con, k)
+            ok, msg = sync_router_acl(con, k, save=False)
+            k.save_config()
+            detail = f"домены +{added}/-{removed}; {msg}"
+            log_history(con, "daily-save", "-", "blockboard", detail)
+            con.commit()
+            send_gelf("BlockBoard: дневное согласование и сохранение конфигурации",
+                      action="daily-save", result=detail)
+            print(f"daily reconcile: {detail}")
+        except KeeneticError as e:
+            log_history(con, "daily-save", "-", "blockboard", f"ошибка: {e}")
+            con.commit()
+            send_gelf(f"BlockBoard: ошибка дневного сохранения — {e}", level=3,
+                      action="daily-save", result=str(e))
 
 
 def sweeper():
@@ -498,18 +580,20 @@ def sweeper():
                     con.execute("UPDATE blocks SET status=?, executor_msg=? WHERE id=?",
                                 ("expired" if ok else "expire-error", msg, r["id"]))
                     log_history(con, "expire", r["indicator"], "blockboard", msg)
+                    # Каждый результат фиксируем до следующего сетевого вызова.
+                    con.commit()
                     send_gelf(f"BlockBoard: снят блок по TTL — {r['indicator']}",
                               indicator=r["indicator"], action="expire", result=msg)
-                con.commit()
             # keepalive RCI-сессии: лёгкий запрос раз в минуту не даёт сессии
             # протухнуть по бездействию — иначе каждый час (feedpipe) роутер
             # писал бы новый вход «admin в веб-конфигуратор»
-            k, mode = get_executor(con)
-            if k:
-                try:
-                    k.get("/rci/show/version")
-                except KeeneticError:
-                    _EXECUTOR_CACHE["client"] = None  # перелогин при следующем вызове
+            with _EXECUTOR_LOCK:
+                k, mode = get_executor(con)
+                if k:
+                    try:
+                        k.get("/rci/show/version")
+                    except KeeneticError:
+                        _EXECUTOR_CACHE["client"] = None  # перелогин при следующем вызове
             # дневное окно: согласование + единственное сохранение конфигурации
             now_yekt = datetime.now(YEKT)
             if (now_yekt.hour == 4 and now_yekt.minute in DAILY_SAVE_MINUTES
@@ -601,6 +685,12 @@ class Handler(BaseHTTPRequestHandler):
             rows = con.execute("SELECT * FROM history ORDER BY ts DESC LIMIT 200").fetchall()
             con.close()
             self._json({"history": [dict(r) for r in rows]})
+        elif p == "/api/allowlist":
+            con = db()
+            rows = con.execute(
+                "SELECT * FROM allowlist ORDER BY source='protected' DESC, indicator").fetchall()
+            con.close()
+            self._json({"allowlist": [dict(r) for r in rows]})
         elif p == "/api/geo-stats":
             qs = parse_qs(urlparse(self.path).query)
             try:
@@ -648,6 +738,13 @@ class Handler(BaseHTTPRequestHandler):
             if not itype:
                 return self._json({"ok": False, "error": "это не IP и не домен"}, 400)
             con = db()
+            allowed = allowlist_match(con, indicator, itype)
+            if allowed:
+                note = allowed["note"] or allowed["indicator"]
+                con.close()
+                return self._json({"ok": False, "code": "allowlisted",
+                                   "error": f"индикатор в исключениях: {note}",
+                                   "rule": dict(allowed)}, 409)
             dup = con.execute("SELECT id FROM blocks WHERE active=1 AND indicator=?",
                               (indicator,)).fetchone()
             if dup:
@@ -659,6 +756,9 @@ class Handler(BaseHTTPRequestHandler):
                 "VALUES(?,?,?,?,?,?,1,'pending','')",
                 (indicator, itype, reason, source, time.time(), expires))
             bid = cur.lastrowid
+            # Фиксируем pending ДО сетевого вызова: не держим SQLite write-транзакцию
+            # на время обращения к роутеру и сразу делаем дедупликацию видимой другим POST.
+            con.commit()
             # save=True только при ручном действии из панели (клиент шлёт "save": true);
             # автоматические вызовы (feedpipe) не сохраняют startup-config на каждый домен
             ok, msg = apply_block(con, indicator, itype, save=bool(b.get("save")))
@@ -673,6 +773,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": ok, "id": bid, "executor_msg": msg})
         elif p.endswith("/unblock"):
             bid = int(p.split("/")[3])
+            b = self._body()
+            false_positive = b.get("verdict") == "false_positive"
+            note = (b.get("note") or "").strip()[:500]
             con = db()
             r = con.execute("SELECT * FROM blocks WHERE id=? AND active=1", (bid,)).fetchone()
             if not r:
@@ -684,11 +787,56 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("UPDATE blocks SET status=?, executor_msg=?, active=? WHERE id=?",
                         ("removed" if ok else "remove-error", msg, 0 if ok else 1, bid))
             log_history(con, "unblock", r["indicator"], BB_USER, msg)
+            if ok and false_positive:
+                fp_note = note or f"False Positive; прежняя причина: {r['reason'] or '—'}"
+                con.execute(
+                    "INSERT OR IGNORE INTO allowlist(indicator,itype,note,source,created,actor) "
+                    "VALUES(?, ?, ?, 'false-positive', ?, ?)",
+                    (r["indicator"], r["itype"], fp_note[:500], time.time(), BB_USER))
+                log_history(con, "false-positive", r["indicator"], BB_USER, fp_note)
             con.commit()
             con.close()
             send_gelf(f"BlockBoard: разблокирован {r['indicator']}",
-                      indicator=r["indicator"], action="unblock", result=msg)
-            self._json({"ok": ok, "executor_msg": msg})
+                      indicator=r["indicator"], action="unblock", result=msg,
+                      verdict="false_positive" if false_positive else "unblocked")
+            self._json({"ok": ok, "executor_msg": msg,
+                        "allowlisted": bool(ok and false_positive)})
+        elif p == "/api/allowlist":
+            b = self._body()
+            indicator, itype = parse_allowlist_rule(b.get("indicator"))
+            note = (b.get("note") or "").strip()[:500]
+            if not itype:
+                return self._json({"ok": False, "error": "укажите IP, CIDR или домен"}, 400)
+            con = db()
+            try:
+                cur = con.execute(
+                    "INSERT INTO allowlist(indicator,itype,note,source,created,actor) "
+                    "VALUES(?, ?, ?, 'manual', ?, ?)",
+                    (indicator, itype, note, time.time(), BB_USER))
+            except sqlite3.IntegrityError:
+                con.close()
+                return self._json({"ok": False, "error": "такое исключение уже есть"}, 409)
+            log_history(con, "allowlist-add", indicator, BB_USER, note)
+            con.commit()
+            aid = cur.lastrowid
+            con.close()
+            self._json({"ok": True, "id": aid, "indicator": indicator, "itype": itype})
+        elif re.fullmatch(r"/api/allowlist/\d+/delete", p):
+            aid = int(p.split("/")[3])
+            con = db()
+            rule = con.execute("SELECT * FROM allowlist WHERE id=?", (aid,)).fetchone()
+            if not rule:
+                con.close()
+                return self._json({"ok": False, "error": "исключение не найдено"}, 404)
+            if rule["source"] == "protected":
+                con.close()
+                return self._json({"ok": False,
+                                   "error": "встроенное защитное правило нельзя удалить"}, 409)
+            con.execute("DELETE FROM allowlist WHERE id=?", (aid,))
+            log_history(con, "allowlist-remove", rule["indicator"], BB_USER, rule["note"])
+            con.commit()
+            con.close()
+            self._json({"ok": True})
         elif p.endswith("/extend"):
             bid = int(p.split("/")[3])
             hours = float(self._body().get("hours", 24))
@@ -761,11 +909,12 @@ def main():
     # полное согласование доменов + IP-ACL и одно сохранение startup-config
     try:
         con = db()
-        k, mode = get_executor(con)
-        if k:
-            added, removed = reconcile_domains(con, k)
-            ok, msg = sync_router_acl(con, k, save=True)
-            print(f"startup reconcile: домены +{added}/-{removed}; {msg}")
+        with _EXECUTOR_LOCK:
+            k, mode = get_executor(con)
+            if k:
+                added, removed = reconcile_domains(con, k)
+                ok, msg = sync_router_acl(con, k, save=True)
+                print(f"startup reconcile: домены +{added}/-{removed}; {msg}")
         con.close()
     except Exception as e:
         print(f"startup reconcile failed: {e}")
