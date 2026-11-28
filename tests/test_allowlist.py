@@ -129,3 +129,50 @@ def test_regular_unblock_does_not_create_exception(tmp_path, monkeypatch):
 
         status, accepted = request(port, token, "/api/blocks", {"indicator": indicator})
         assert status == 200 and accepted["ok"]
+
+
+def test_preview_is_read_only_and_does_not_call_executor(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        _, blocks_before = request(port, token, "/api/blocks")
+        _, history_before = request(port, token, "/api/history")
+
+        def unexpected_executor(*args, **kwargs):
+            raise AssertionError("предпросмотр не должен обращаться к роутеру")
+
+        monkeypatch.setattr(app, "apply_block", unexpected_executor)
+        status, preview = request(port, token, "/api/blocks/preview", {
+            "indicator": "evil.example.com", "ttl_hours": 24})
+        assert status == 200
+        assert preview["ok"] and preview["can_block"]
+        assert preview["itype"] == "domain"
+        assert preview["mode"] == "dryrun"
+
+        _, blocks_after = request(port, token, "/api/blocks")
+        _, history_after = request(port, token, "/api/history")
+        assert blocks_after["blocks"] == blocks_before["blocks"]
+        assert history_after["history"] == history_before["history"]
+
+
+def test_preview_reports_allowlist_without_creating_block(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        status, preview = request(port, token, "/api/blocks/preview", {
+            "indicator": "graylog.apps.monitoring.test"})
+        assert status == 200
+        assert preview["ok"] and not preview["can_block"]
+        assert preview["code"] == "allowlisted"
+        assert preview["rule"]["indicator"] == "monitoring.test"
+
+        _, blocks = request(port, token, "/api/blocks")
+        assert blocks["blocks"] == []
+
+
+def test_preview_reports_duplicate(tmp_path, monkeypatch):
+    with running_server(tmp_path, monkeypatch) as (port, token):
+        indicator = "203.0.113.77"
+        _, blocked = request(port, token, "/api/blocks", {"indicator": indicator})
+        assert blocked["ok"]
+        status, preview = request(port, token, "/api/blocks/preview", {
+            "indicator": indicator})
+        assert status == 200
+        assert preview["ok"] and not preview["can_block"]
+        assert preview["code"] == "duplicate"

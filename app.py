@@ -728,6 +728,47 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS.pop(tok.value, None)
             self._send(200, "{}", "application/json",
                        {"Set-Cookie": "bb_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+        elif p == "/api/blocks/preview":
+            b = self._body()
+            indicator = (b.get("indicator") or "").strip().lower()
+            itype = detect_type(indicator)
+            if not itype:
+                return self._json({"ok": False, "error": "это не IP и не домен"}, 400)
+            ttl = b.get("ttl_hours")
+            try:
+                ttl_value = float(ttl) if ttl not in (None, "") else None
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "некорректный TTL"}, 400)
+            if ttl_value is not None and ttl_value <= 0:
+                return self._json({"ok": False, "error": "TTL должен быть положительным"}, 400)
+            con = db()
+            allowed = allowlist_match(con, indicator, itype)
+            if allowed:
+                note = allowed["note"] or allowed["indicator"]
+                con.close()
+                return self._json({"ok": True, "can_block": False, "code": "allowlisted",
+                                   "indicator": indicator, "itype": itype,
+                                   "error": f"индикатор в исключениях: {note}",
+                                   "rule": dict(allowed)})
+            dup = con.execute("SELECT id FROM blocks WHERE active=1 AND indicator=?",
+                              (indicator,)).fetchone()
+            if dup:
+                con.close()
+                return self._json({"ok": True, "can_block": False, "code": "duplicate",
+                                   "indicator": indicator, "itype": itype,
+                                   "error": "уже в активных блокировках"})
+            _, mode = get_executor(con)
+            con.close()
+            if mode == "keenetic":
+                action = (f"Keenetic: добавить DNS-запись {indicator} → 0.0.0.0"
+                          if itype == "domain" else
+                          f"Keenetic: перестроить ACL BlockBoard, добавив deny для {indicator}")
+            else:
+                action = "dry-run: действие будет записано без изменения роутера"
+            self._json({"ok": True, "can_block": True, "indicator": indicator,
+                        "itype": itype, "ttl_hours": ttl_value,
+                        "expires": time.time() + ttl_value * 3600 if ttl_value else None,
+                        "mode": mode, "action": action})
         elif p == "/api/blocks":
             b = self._body()
             indicator = (b.get("indicator") or "").strip().lower()

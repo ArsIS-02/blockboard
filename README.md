@@ -21,6 +21,8 @@
 - При старте сервис приводит роутер в соответствие со своей базой (self-healing)
 - TTL: 1 час / 24 часа / 3 суток / неделя / бессрочно, авто-снятие по таймеру
 - Режим **dry-run**: действия только журналируются, пока роутер не подключён
+- **Предпросмотр блокировки**: тип IOC, TTL и планируемое действие показываются до
+  подтверждения; read-only запрос не меняет SQLite и не обращается к Keenetic
 - Журнал действий, продление блокировок, ручное снятие
 - **География блокировок**: топ стран и городов по событиям Graylog (GeoIP-пайплайн
   обогащает события `tool:blockboard`), топ причин, периоды 7/30/90 дней.
@@ -94,6 +96,7 @@ GELF_PORT=12206
 |---|---|---|
 | POST | `/api/login` | вход `{user, password}` |
 | GET | `/api/blocks` | активные блокировки |
+| POST | `/api/blocks/preview` | read-only предпросмотр `{indicator, ttl_hours}` |
 | POST | `/api/blocks` | новая `{indicator, reason, source, ttl_hours, save}` (`save: true` — записать startup-config сразу; по умолчанию выкл.) |
 | POST | `/api/blocks/<id>/unblock` | снять блокировку; для FP: `{verdict:"false_positive", note}` |
 | POST | `/api/blocks/<id>/extend` | продлить `{hours}` |

@@ -53,6 +53,7 @@ input,select,textarea{background:var(--input);border:1px solid var(--line);color
 input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .btn{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn:hover{filter:brightness(1.08)}
+.btn:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .btn.ghost{background:var(--chip);color:var(--text);font-weight:500;padding:6px 12px;font-size:13px}
 .btn.danger{background:rgba(217,45,32,.12);color:var(--bad);font-weight:600;padding:6px 12px;font-size:13px}
 table{width:100%;border-collapse:collapse}
@@ -202,6 +203,17 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   </form>
 </dialog>
 
+<dialog id="dlgPreview" style="width:min(580px,92vw)">
+  <h3>Подтверждение блокировки</h3>
+  <div id="previewDetails" style="display:grid;gap:10px;overflow-wrap:anywhere"></div>
+  <p class="muted" id="previewWarning" style="color:var(--bad);margin-top:12px"></p>
+  <p class="muted" style="margin-top:12px">До нажатия «Подтвердить» база и конфигурация роутера не изменяются.</p>
+  <div class="rowbtns">
+    <button type="button" class="btn ghost" id="btnCancelPreview">Отмена</button>
+    <button type="button" class="btn" id="btnConfirmBlock">Подтвердить</button>
+  </div>
+</dialog>
+
 <dialog id="dlgUnblock" style="width:min(580px,92vw)">
   <h3>Снять блокировку</h3>
   <p id="unblockTarget" style="overflow-wrap:anywhere"></p>
@@ -218,6 +230,7 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 <script>
 const $ = s => document.querySelector(s);
 const dlgSettings = $("#dlgSettings");
+const dlgPreview = $("#dlgPreview");
 const dlgUnblock = $("#dlgUnblock");
 const ACTION = {block:"блок", unblock:"разблок", expire:"снят по TTL", extend:"продлён",
   settings:"настройки", "false-positive":"False Positive",
@@ -367,13 +380,40 @@ async function loadGeo(){
 }
 $("#geoDays").onchange = loadGeo;
 
+let pendingBlock = null;
 $("#addForm").onsubmit = async e => {
   e.preventDefault();
   const f = e.target;
-  const r = await api("/api/blocks", {indicator:f.indicator.value, ttl_hours:f.ttl.value?+f.ttl.value:null,
-    reason:f.reason.value, source:document.referrer&&document.referrer.includes("graylog")?"graylog":"", save:true});
-  if (r.ok){ toast("Заблокировано: "+r.executor_msg); f.indicator.value=""; f.reason.value=""; load(); }
-  else toast("Ошибка: "+(r.error||r.executor_msg));
+  pendingBlock = {indicator:f.indicator.value, ttl_hours:f.ttl.value?+f.ttl.value:null,
+    reason:f.reason.value, source:document.referrer&&document.referrer.includes("graylog")?"graylog":"", save:true};
+  const r = await api("/api/blocks/preview", pendingBlock);
+  if (!r.ok){ toast("Ошибка: "+r.error); return; }
+  const previewTtl = r.ttl_hours !== undefined ? r.ttl_hours : pendingBlock.ttl_hours;
+  $("#previewDetails").innerHTML = `
+    <div><span class="muted">Индикатор</span><br><b>${esc(r.indicator)}</b></div>
+    <div><span class="muted">Тип</span><br>${r.itype==="ip"?"IP-адрес":"Домен"}</div>
+    <div><span class="muted">Срок блокировки</span><br>${previewTtl?esc(previewTtl)+" ч.":"бессрочно"}</div>
+    ${r.action?`<div><span class="muted">Планируемое действие</span><br>${esc(r.action)}</div>`:""}`;
+  $("#previewWarning").textContent = r.error||"";
+  $("#btnConfirmBlock").disabled = !r.can_block;
+  dlgPreview.showModal();
+};
+$("#btnCancelPreview").onclick = ()=>{ pendingBlock=null; dlgPreview.close(); };
+$("#btnConfirmBlock").onclick = async ()=>{
+  if (!pendingBlock) return;
+  const button = $("#btnConfirmBlock"); button.disabled=true;
+  const r = await api("/api/blocks", pendingBlock);
+  if (r.ok){
+    const f = $("#addForm");
+    f.indicator.value=""; f.reason.value="";
+    pendingBlock=null; dlgPreview.close();
+    toast("Заблокировано: "+r.executor_msg);
+    await load();
+  } else {
+    $("#previewWarning").textContent = r.error||r.executor_msg;
+    toast("Ошибка: "+(r.error||r.executor_msg));
+  }
+  button.disabled=false;
 };
 
 let unblockId = null;
