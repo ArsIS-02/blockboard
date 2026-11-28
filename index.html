@@ -31,8 +31,9 @@ main{max-width:1440px;margin:0 auto;padding:24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:20px;min-width:0}
 .table-wrap{width:100%;overflow-x:auto;overscroll-behavior-x:contain}
 .card h2{font-size:16px;margin-bottom:14px}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.section-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px}
 .section-head h2{margin:0}
+.header-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .filters{display:grid;grid-template-columns:minmax(220px,2fr) minmax(140px,1fr) minmax(200px,1.4fr) auto;gap:10px;margin-bottom:16px}
 @media(max-width:860px){.filters{grid-template-columns:1fr 1fr}.filters .search{grid-column:1/-1}}
 @media(max-width:640px){.filters{grid-template-columns:1fr}.filters .search{grid-column:auto}}
@@ -165,7 +166,11 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     <section class="card">
       <div class="section-head">
         <h2>Активные блокировки</h2>
-        <span class="tag" id="blocksCount" aria-live="polite"></span>
+        <div class="header-actions">
+          <span class="tag" id="blocksCount" aria-live="polite"></span>
+          <button type="button" class="btn ghost" id="btnExportCsv" title="Скачать все записи, прошедшие текущие фильтры">Экспорт CSV</button>
+          <button type="button" class="btn ghost" id="btnExportJson" title="Скачать записи и параметры фильтров">Экспорт JSON</button>
+        </div>
       </div>
       <div class="filters" role="search" aria-label="Поиск и фильтры блокировок">
         <input class="search" id="blockSearch" type="search" placeholder="IOC, причина или источник" aria-label="Поиск по индикатору, причине и источнику">
@@ -455,18 +460,22 @@ function updateBlockStateButtons(now, todayStart){
     button.setAttribute("aria-pressed", String(active));
   }
 }
-function renderBlocks(){
+function getFilteredBlocks(){
   const query = $("#blockSearch").value.trim().toLowerCase();
   const type = $("#blockType").value, source = $("#blockSource").value;
   const sort = $("#blockSort").value, now = Date.now()/1000;
   const today = new Date(); today.setHours(0,0,0,0);
   const todayStart = today.getTime()/1000;
-  updateBlockStateButtons(now,todayStart);
-  const blocks = allBlocks.filter(b=>
+  return allBlocks.filter(b=>
     (!type || b.itype === type) && (!source || b.source === source) &&
     (!blockState || matchesBlockState(b,blockState,now,todayStart)) &&
     (!query || [b.indicator,b.reason,b.source].some(value=>String(value||"").toLowerCase().includes(query))))
     .sort((a,b)=>compareBlocks(a,b,sort));
+}
+function renderBlocks(){
+  const now = Date.now()/1000, today = new Date(); today.setHours(0,0,0,0);
+  updateBlockStateButtons(now,today.getTime()/1000);
+  const blocks = getFilteredBlocks();
   const pageSize = Number($("#blockPageSize").value)||50;
   const pageCount = Math.max(1, Math.ceil(blocks.length/pageSize));
   blockPage = Math.min(Math.max(1,blockPage),pageCount);
@@ -497,7 +506,50 @@ function renderBlocks(){
     `Записи ${start+1}–${Math.min(start+pageSize,blocks.length)} · страница ${blockPage} из ${pageCount}` : "Нет записей";
   $("#btnPrevBlockPage").disabled = !blocks.length || blockPage <= 1;
   $("#btnNextBlockPage").disabled = !blocks.length || blockPage >= pageCount;
+  $("#btnExportCsv").disabled = $("#btnExportJson").disabled = !blocks.length;
 }
+
+const EXPORT_FIELDS = ["id","indicator","itype","reason","source","created","expires","status","executor_msg"];
+function getExportRows(){
+  return getFilteredBlocks().map(b=>({
+    id:b.id, indicator:b.indicator, itype:b.itype, reason:b.reason||"", source:b.source||"",
+    created:b.created ? new Date(b.created*1000).toISOString() : null,
+    expires:b.expires ? new Date(b.expires*1000).toISOString() : null,
+    status:b.status||"", executor_msg:b.executor_msg||""
+  }));
+}
+function csvCell(value){
+  let text = String(value??"");
+  if (/^\s*[=+\-@]/.test(text)) text = "'"+text;
+  return `"${text.replace(/"/g,'""')}"`;
+}
+function downloadBlocks(format){
+  const rows = getExportRows();
+  if (!rows.length) return;
+  let content, mime;
+  if (format === "csv"){
+    content = "\ufeff"+EXPORT_FIELDS.join(",")+"\r\n" +
+      rows.map(row=>EXPORT_FIELDS.map(field=>csvCell(row[field])).join(",")).join("\r\n");
+    mime = "text/csv;charset=utf-8";
+  } else {
+    content = JSON.stringify({
+      exported_at:new Date().toISOString(), total:rows.length,
+      filters:{query:$("#blockSearch").value.trim(),itype:$("#blockType").value,
+        source:$("#blockSource").value,state:blockState,sort:$("#blockSort").value},
+      blocks:rows
+    }, null, 2);
+    mime = "application/json;charset=utf-8";
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g,"-");
+  const url = URL.createObjectURL(new Blob([content],{type:mime}));
+  const link = document.createElement("a");
+  link.href=url; link.download=`blockboard-${stamp}.${format}`;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  toast(`Экспортировано записей: ${rows.length}`);
+}
+$("#btnExportCsv").onclick = ()=>downloadBlocks("csv");
+$("#btnExportJson").onclick = ()=>downloadBlocks("json");
 function resetBlockPageAndRender(){ blockPage=1; renderBlocks(); }
 for (const button of document.querySelectorAll("[data-block-state]")){
   button.onclick = ()=>{
