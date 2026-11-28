@@ -27,9 +27,18 @@ header h1{font-size:18px;font-weight:600}
 .mode.dry{background:rgba(217,45,32,.12);color:var(--bad)}
 .iconbtn{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:10px;padding:6px 12px;cursor:pointer;font-size:13px}
 .iconbtn:hover{border-color:var(--accent)}
-main{max-width:1080px;margin:0 auto;padding:24px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:20px}
+main{max-width:1440px;margin:0 auto;padding:24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:20px;min-width:0}
+.table-wrap{width:100%;overflow-x:auto;overscroll-behavior-x:contain}
 .card h2{font-size:16px;margin-bottom:14px}
+.tabs{display:flex;gap:4px;margin-bottom:20px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{flex-shrink:0;min-height:44px;padding:10px 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.tab:hover{color:var(--text)}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px 8px 0 0}
+.tab-panel[hidden]{display:none}
+#history{min-width:760px}
+#history th,#history td{overflow-wrap:anywhere;word-break:break-word}
 form.add{display:grid;grid-template-columns:2fr 1fr 2fr auto;gap:10px}
 input,select,textarea{background:var(--input);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 12px;font:inherit;width:100%}
 input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
@@ -41,6 +50,14 @@ table{width:100%;border-collapse:collapse}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
 td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:none}
+#blocks{table-layout:fixed;min-width:1180px}
+#blocks th,#blocks td{overflow-wrap:anywhere;word-break:break-word}
+#blocks th:nth-child(1){width:16%}
+#blocks th:nth-child(2){width:34%}
+#blocks th:nth-child(3){width:8%}
+#blocks th:nth-child(4){width:8%}
+#blocks th:nth-child(5){width:19%}
+#blocks th:nth-child(6){width:15%}
 .tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--muted)}
 .tag.ip{background:rgba(230,126,53,.15);color:var(--accent)}
 .tag.domain{background:rgba(0,113,227,.13);color:#0a84ff}
@@ -51,7 +68,8 @@ tr:last-child td{border-bottom:none}
 .hist td{font-size:13px;color:var(--muted)}
 .geobar{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
 .geobar:last-child{border-bottom:none}
-.geobar .flag{font-size:18px;width:26px;text-align:center}
+.geobar .flag{display:inline-flex;align-items:center;justify-content:center;font-size:18px;width:26px;flex:0 0 26px;text-align:center}
+.geobar .flag img{display:block;width:24px;height:18px;object-fit:cover;border-radius:2px;box-shadow:0 0 0 1px rgba(128,128,128,.18)}
 .geobar .nm{width:170px;font-size:14px;flex-shrink:0}
 .geobar .bar{flex:1;background:var(--chip);border-radius:6px;height:14px;overflow:hidden}
 .geobar .bar>i{display:block;height:100%;background:var(--accent);border-radius:6px}
@@ -79,48 +97,60 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   <button class="iconbtn" id="btnLogout">Выйти</button>
 </header>
 <main>
-  <section class="card">
-    <h2>Заблокировать индикатор</h2>
-    <form class="add" id="addForm">
-      <input name="indicator" placeholder="IP-адрес или домен, напр. 203.0.113.10" required autocomplete="off">
-      <select name="ttl">
-        <option value="1">на 1 час</option>
-        <option value="24" selected>на 24 часа</option>
-        <option value="72">на 3 суток</option>
-        <option value="168">на неделю</option>
-        <option value="">бессрочно</option>
-      </select>
-      <input name="reason" placeholder="Причина / источник (алерт Graylog, IOC…)" autocomplete="off">
-      <button class="btn" type="submit">Заблокировать</button>
-    </form>
-  </section>
+  <nav class="tabs" role="tablist" aria-label="Разделы BlockBoard">
+    <button class="tab active" id="tab-btn-blocks" role="tab" aria-selected="true" aria-controls="panel-blocks" data-tab="blocks">Блокировка и разблокировка</button>
+    <button class="tab" id="tab-btn-geo" role="tab" aria-selected="false" aria-controls="panel-geo" data-tab="geo" tabindex="-1">География блокировок</button>
+    <button class="tab" id="tab-btn-history" role="tab" aria-selected="false" aria-controls="panel-history" data-tab="history" tabindex="-1">Журнал действий</button>
+  </nav>
 
-  <section class="card">
-    <h2>Активные блокировки</h2>
-    <table id="blocks"><thead><tr>
-      <th>Индикатор</th><th>Причина</th><th>Создано</th><th>Истекает</th><th>Статус</th><th></th>
-    </tr></thead><tbody></tbody></table>
-    <div class="empty" id="blocksEmpty" hidden>Активных блокировок нет</div>
-  </section>
+  <div class="tab-panel" id="panel-blocks" role="tabpanel" aria-labelledby="tab-btn-blocks">
+    <section class="card">
+      <h2>Заблокировать индикатор</h2>
+      <form class="add" id="addForm">
+        <input name="indicator" placeholder="IP-адрес или домен, напр. 203.0.113.10" required autocomplete="off">
+        <select name="ttl">
+          <option value="1">на 1 час</option>
+          <option value="24" selected>на 24 часа</option>
+          <option value="72">на 3 суток</option>
+          <option value="168">на неделю</option>
+          <option value="">бессрочно</option>
+        </select>
+        <input name="reason" placeholder="Причина / источник (алерт Graylog, IOC…)" autocomplete="off">
+        <button class="btn" type="submit">Заблокировать</button>
+      </form>
+    </section>
 
-  <section class="card">
-    <h2>География блокировок
-      <select id="geoDays" style="width:auto;display:inline-block;margin-left:10px;padding:4px 8px;font-size:13px">
-        <option value="7">за 7 дней</option>
-        <option value="30" selected>за 30 дней</option>
-        <option value="90">за 90 дней</option>
-      </select>
-    </h2>
-    <div class="muted" id="geoSummary">Загрузка…</div>
-    <div id="geoBody" style="margin-top:12px"></div>
-  </section>
+    <section class="card">
+      <h2>Активные блокировки</h2>
+      <div class="table-wrap"><table id="blocks"><thead><tr>
+        <th>Индикатор</th><th>Причина</th><th>Создано</th><th>Истекает</th><th>Статус</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="empty" id="blocksEmpty" hidden>Активных блокировок нет</div>
+    </section>
+  </div>
 
-  <section class="card">
-    <h2>Журнал действий</h2>
-    <table class="hist" id="history"><thead><tr>
-      <th>Время</th><th>Действие</th><th>Индикатор</th><th>Кем</th><th>Детали</th>
-    </tr></thead><tbody></tbody></table>
-  </section>
+  <div class="tab-panel" id="panel-geo" role="tabpanel" aria-labelledby="tab-btn-geo" hidden>
+    <section class="card">
+      <h2>География блокировок
+        <select id="geoDays" style="width:auto;display:inline-block;margin-left:10px;padding:4px 8px;font-size:13px">
+          <option value="7">за 7 дней</option>
+          <option value="30" selected>за 30 дней</option>
+          <option value="90">за 90 дней</option>
+        </select>
+      </h2>
+      <div class="muted" id="geoSummary">Загрузка…</div>
+      <div id="geoBody" style="margin-top:12px"></div>
+    </section>
+  </div>
+
+  <div class="tab-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-btn-history" hidden>
+    <section class="card">
+      <h2>Журнал действий</h2>
+      <div class="table-wrap"><table class="hist" id="history"><thead><tr>
+        <th>Время</th><th>Действие</th><th>Индикатор</th><th>Кем</th><th>Детали</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+  </div>
 </main>
 
 <dialog id="dlgSettings">
@@ -149,6 +179,36 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 const $ = s => document.querySelector(s);
 const dlgSettings = $("#dlgSettings");
 const ACTION = {block:"блок", unblock:"разблок", expire:"снят по TTL", extend:"продлён", settings:"настройки"};
+
+// вкладки основных разделов
+const tabButtons = [...document.querySelectorAll('[role="tab"][data-tab]')];
+function activateTab(name, updateHash=true, moveFocus=false){
+  const selected = tabButtons.find(button=>button.dataset.tab===name) || tabButtons[0];
+  for (const button of tabButtons){
+    const active = button === selected;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    document.getElementById("panel-"+button.dataset.tab).hidden = !active;
+  }
+  if (updateHash) window.history.replaceState(null, "", "#"+selected.dataset.tab);
+  if (moveFocus) selected.focus();
+}
+tabButtons.forEach((button, index)=>{
+  button.onclick = ()=>activateTab(button.dataset.tab);
+  button.onkeydown = event=>{
+    let next;
+    if (event.key === "ArrowRight") next = (index+1)%tabButtons.length;
+    else if (event.key === "ArrowLeft") next = (index-1+tabButtons.length)%tabButtons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabButtons.length-1;
+    else return;
+    event.preventDefault();
+    activateTab(tabButtons[next].dataset.tab, true, true);
+  };
+});
+activateTab(location.hash.slice(1), false);
+window.addEventListener("hashchange", ()=>activateTab(location.hash.slice(1), false));
 
 // тема
 const savedTheme = localStorage.getItem("bb-theme");
@@ -210,8 +270,14 @@ const CC_RU = {US:"США",CN:"Китай",HK:"Гонконг",RU:"Россия"
   ES:"Испания",RO:"Румыния",BG:"Болгария",LT:"Литва",LV:"Латвия",EE:"Эстония",KZ:"Казахстан",
   BY:"Беларусь",AM:"Армения",GE:"Грузия",AZ:"Азербайджан",MD:"Молдова",IL:"Израиль",ZA:"ЮАР",
   TW:"Тайвань",TH:"Таиланд",MY:"Малайзия",PH:"Филиппины",AR:"Аргентина",MX:"Мексика",CO:"Колумбия"};
-function flag(cc){ if(!/^[A-Z]{2}$/.test(cc)) return "🏳";
-  return String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)); }
+function flagEmoji(cc){
+  return String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
+}
+function flag(cc){
+  if(!/^[A-Z]{2}$/.test(cc)) return "🏳";
+  const name = esc(CC_RU[cc]||cc);
+  return `<img src="https://flagcdn.com/w40/${cc.toLowerCase()}.png" width="24" height="18" alt="${name}" title="${name}" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML=flagEmoji('${cc}')">`;
+}
 async function loadGeo(){
   const days = $("#geoDays").value;
   const box = $("#geoBody"), sum = $("#geoSummary");
