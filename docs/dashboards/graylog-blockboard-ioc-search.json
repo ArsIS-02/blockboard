@@ -1,0 +1,614 @@
+{
+  "id": "216b2c991be25957ac6f6b08",
+  "queries": [
+    {
+      "id": "42838d5d-cf59-4f79-a836-6e447f528fb3",
+      "timerange": {
+        "range": 300,
+        "type": "relative"
+      },
+      "filter": null,
+      "filters": [],
+      "query": {
+        "type": "elasticsearch",
+        "query_string": ""
+      },
+      "search_types": [
+        {
+          "id": "a9bf3b28-e346-4376-8015-43c513c1f036",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block AND itype:ip",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "60248464-e012-4945-af5d-cc7ae719d170",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block AND _exists_:indicator_city_name",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "indicator_city_name"
+              ],
+              "type": "values",
+              "limit": 10,
+              "skip_empty_values": false
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": [
+            {
+              "direction": "Descending",
+              "field": "count()",
+              "type": "series"
+            }
+          ]
+        },
+        {
+          "id": "17d6c29b-1708-4c22-89cc-b3d0a28637b0",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:expire",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "9481638c-d910-42c3-9f5c-c3d86cd2130c",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "59c30b06-075d-4180-80c9-ae4eb0c5aa8d",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "indicator_geolocation"
+              ],
+              "type": "values",
+              "limit": 500,
+              "skip_empty_values": true
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "015da860-165b-4c5e-a280-1b9ac9e3a964",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block AND itype:domain",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "62ff1192-c0d4-462e-9fef-8eb069077473",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND (action:block OR action:unblock OR action:expire)",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "messages",
+          "name": null,
+          "decorators": [],
+          "fields": [
+            "timestamp",
+            "action",
+            "indicator",
+            "itype",
+            "reason",
+            "ttl_hours",
+            "verdict",
+            "result"
+          ],
+          "limit": 150,
+          "offset": 0,
+          "sort": [
+            {
+              "field": "timestamp",
+              "order": "DESC"
+            }
+          ]
+        },
+        {
+          "id": "8849a573-ddcb-4902-8228-7f94efab041e",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "itype"
+              ],
+              "type": "values",
+              "limit": 5,
+              "skip_empty_values": false
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": [
+            {
+              "direction": "Descending",
+              "field": "count()",
+              "type": "series"
+            }
+          ]
+        },
+        {
+          "id": "059bd3e0-18e6-4bee-9ba3-8a5a7c71c4ef",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "indicator_country_code"
+              ],
+              "type": "values",
+              "limit": 10,
+              "skip_empty_values": false
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": [
+            {
+              "direction": "Descending",
+              "field": "count()",
+              "type": "series"
+            }
+          ]
+        },
+        {
+          "id": "107bf786-398c-48c1-9696-122feb50e309",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND (action:block OR action:unblock OR action:expire OR action:reconcile)",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [
+            {
+              "fields": [
+                "action"
+              ],
+              "type": "values",
+              "limit": 10,
+              "skip_empty_values": false
+            }
+          ],
+          "row_groups": [
+            {
+              "fields": [
+                "timestamp"
+              ],
+              "type": "time",
+              "interval": {
+                "scaling": 1,
+                "type": "auto"
+              }
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "bd12d10d-d49b-4074-a1d1-a98922ed5bdf",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "ttl_hours"
+              ],
+              "type": "values",
+              "limit": 12,
+              "skip_empty_values": false
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": [
+            {
+              "direction": "Descending",
+              "field": "count()",
+              "type": "series"
+            }
+          ]
+        },
+        {
+          "id": "acfa55ca-f69c-54da-bae0-0726c3277a96",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:unblock",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "78c83465-9662-5a20-9884-d8ffea34e6e9",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND level:3",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "0ac464e7-79eb-57de-affc-d4ce6d45dce9",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND verdict:false_positive",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "4cbc092c-dd68-5d20-b60a-17daf5bbe1f3",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:reconcile",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": []
+        },
+        {
+          "id": "0c74f87d-410b-5629-b890-d02223e67508",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND level:3",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "messages",
+          "name": null,
+          "decorators": [],
+          "fields": [
+            "timestamp",
+            "action",
+            "indicator",
+            "result"
+          ],
+          "limit": 150,
+          "offset": 0,
+          "sort": [
+            {
+              "field": "timestamp",
+              "order": "DESC"
+            }
+          ]
+        },
+        {
+          "id": "db6d399d-8951-513b-b560-d1ce121ec896",
+          "filter": null,
+          "filters": [],
+          "query": {
+            "query_string": "tool:blockboard AND action:block AND _exists_:reason",
+            "type": "elasticsearch"
+          },
+          "stream_categories": [],
+          "streams": [],
+          "timerange": {
+            "range": 604800,
+            "type": "relative"
+          },
+          "type": "pivot",
+          "name": "chart",
+          "rollup": true,
+          "column_groups": [],
+          "row_groups": [
+            {
+              "fields": [
+                "reason"
+              ],
+              "type": "values",
+              "limit": 10,
+              "skip_empty_values": false
+            }
+          ],
+          "series": [
+            {
+              "field": null,
+              "id": "count()",
+              "type": "count"
+            }
+          ],
+          "sort": [
+            {
+              "direction": "Descending",
+              "field": "count()",
+              "type": "series"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "parameters": [],
+  "skip_no_streams_check": false
+}
