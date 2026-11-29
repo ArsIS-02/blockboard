@@ -136,3 +136,214 @@ def test_feedpipe_uses_configured_http_timeout(monkeypatch):
     status, _ = client._req("/api/blocks")
     assert status == 200
     assert observed["timeout"] == 123
+
+
+
+def _fake_keenetic(monkeypatch, rules=()):
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    monkeypatch.setattr(client, "_ensure_attached", lambda: False)
+    monkeypatch.setattr(client, "_acl_rules", lambda: list(rules))
+    return client
+
+
+def test_acl_noop_does_not_write_or_save(monkeypatch):
+    rules = [app.Keenetic._rule("203.0.113.10"),
+             app.Keenetic._rule("0.0.0.0", "permit")]
+    client = _fake_keenetic(monkeypatch, rules)
+    writes = []
+    saves = []
+    monkeypatch.setattr(client, "rci", lambda *commands: writes.append(commands))
+    monkeypatch.setattr(client, "has_unsaved_changes", lambda: False)
+    monkeypatch.setattr(client, "save_config", lambda: saves.append(True))
+
+    assert client.reconcile_acl(["203.0.113.10"], save=True) is False
+    assert writes == []
+    assert saves == []
+
+
+def test_acl_applies_only_delta_and_keeps_permit_all_last(monkeypatch):
+    existing = app.Keenetic._rule("203.0.113.10")
+    permit_all = app.Keenetic._rule("0.0.0.0", "permit")
+    client = _fake_keenetic(monkeypatch, [existing, permit_all])
+    writes = []
+    saves = []
+    monkeypatch.setattr(client, "rci", lambda *commands: writes.append(commands))
+    monkeypatch.setattr(client, "save_config", lambda: saves.append(True))
+
+    assert client.reconcile_acl(["203.0.113.10", "203.0.113.11"], save=True) is True
+    assert len(writes) == 1
+    commands = list(writes[0])
+    assert commands == [
+        app.Keenetic._delete_acl_rule(permit_all),
+        {"access-list": [app.Keenetic._rule("203.0.113.11")]},
+        {"access-list": [app.Keenetic._rule("0.0.0.0", "permit")]},
+    ]
+    assert app.Keenetic._delete_acl_rule(existing) not in commands
+    assert commands[-1]["access-list"][0]["action"] == "permit"
+    assert saves == [True]
+
+
+def test_save_config_waits_for_async_save_before_commit(monkeypatch):
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    writes = []
+    states = iter([
+        {"fail-safe": {"unsaved": False, "time-left": 0, "rollback": False}},
+        {"fail-safe": {"unsaved": True, "time-left": 178, "rollback": False}},
+        {"fail-safe": {"unsaved": True, "time-left": 176, "rollback": False}},
+        {"fail-safe": {"unsaved": False, "time-left": 0, "rollback": False}},
+        {"fail-safe": {"unsaved": False, "time-left": 0, "rollback": False}},
+    ])
+    matches = iter([False, True, True, True, True])
+    sleeps = []
+    monkeypatch.setattr(client, "rci", lambda *commands: writes.append(commands))
+    monkeypatch.setattr(client, "config_state", lambda: next(states))
+    monkeypatch.setattr(client, "configuration_matches", lambda: next(matches))
+    monkeypatch.setattr(app.time, "sleep", sleeps.append)
+
+    state = client.save_config(timeout=5, poll_interval=0.25)
+    assert state["fail-safe"]["unsaved"] is False
+    assert writes == [
+        ({"system": {"configuration": {"save": {}}}},),
+        ({"system": {"configuration": {"fail-safe": {"commit": {}}}}},),
+    ]
+    assert sleeps == [0.25, 0.25, 0.25]
+
+
+def test_save_config_rejects_unconfirmed_timeout(monkeypatch):
+    import pytest
+
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    monkeypatch.setattr(client, "rci", lambda *commands: None)
+    monkeypatch.setattr(client, "config_state", lambda: {
+        "fail-safe": {"unsaved": True, "time-left": 120, "rollback": False}})
+    monkeypatch.setattr(client, "configuration_matches", lambda: False)
+    with pytest.raises(app.KeeneticError, match="не подтверждено"):
+        client.save_config(timeout=0, poll_interval=0)
+
+
+def test_save_config_rejects_rollback(monkeypatch):
+    import pytest
+
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    monkeypatch.setattr(client, "rci", lambda *commands: None)
+    monkeypatch.setattr(client, "config_state", lambda: {
+        "fail-safe": {"unsaved": True, "time-left": 1, "rollback": True}})
+    with pytest.raises(app.KeeneticError, match="rollback"):
+        client.save_config(timeout=5, poll_interval=0)
+
+
+def test_reconcile_router_saves_once_for_whole_batch(monkeypatch):
+    monkeypatch.setattr(app, "reconcile_domains", lambda con, client: (2, 1))
+
+    def fake_sync(con, client, save=True):
+        assert save is False
+        return True, "keenetic: ACL обновлён", True
+
+    monkeypatch.setattr(app, "sync_router_acl", fake_sync)
+    saves = []
+
+    class Client:
+        def has_unsaved_changes(self):
+            raise AssertionError("при изменениях повторный запрос состояния не нужен")
+
+        def save_config(self):
+            saves.append(True)
+
+    added, removed, detail, changed = app.reconcile_router(None, Client(), save=True)
+    assert (added, removed, changed) == (2, 1, True)
+    assert saves == [True]
+    assert "startup-config сохранён" in detail
+
+
+def test_reconcile_router_finishes_previous_unsaved_batch(monkeypatch):
+    monkeypatch.setattr(app, "reconcile_domains", lambda con, client: (0, 0))
+    monkeypatch.setattr(app, "sync_router_acl",
+                        lambda con, client, save=True: (True, "ACL совпадает", False))
+    saves = []
+
+    class Client:
+        def has_unsaved_changes(self):
+            return True
+
+        def save_config(self):
+            saves.append(True)
+
+    _, _, detail, changed = app.reconcile_router(None, Client(), save=True)
+    assert changed is False
+    assert saves == [True]
+    assert "startup-config сохранён" in detail
+
+
+def test_reconcile_router_clean_noop_does_not_save(monkeypatch):
+    monkeypatch.setattr(app, "reconcile_domains", lambda con, client: (0, 0))
+    monkeypatch.setattr(app, "sync_router_acl",
+                        lambda con, client, save=True: (True, "ACL совпадает", False))
+    saves = []
+
+    class Client:
+        def has_unsaved_changes(self):
+            return False
+
+        def save_config(self):
+            saves.append(True)
+
+    _, _, detail, changed = app.reconcile_router(None, Client(), save=True)
+    assert changed is False
+    assert saves == []
+    assert "сохранение не требуется" in detail
+
+
+def test_post_saves_by_default_and_honors_defer_save(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "blockboard.db"))
+    token = "test-session-save-default"
+    monkeypatch.setitem(app.SESSIONS, token, time.time() + 3600)
+    save_flags = []
+
+    def fake_apply(con, indicator, itype, save=True):
+        save_flags.append(save)
+        return True, "test executor"
+
+    monkeypatch.setattr(app, "apply_block", fake_apply)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for body in ({"indicator": "203.0.113.20"},
+                     {"indicator": "203.0.113.21", "defer_save": True}):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/blocks",
+                data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json", "Cookie": f"bb_session={token}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as response:
+                assert response.status == 200
+                assert json.loads(response.read())["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert save_flags == [True, False]
+
+
+
+def test_configuration_matches_ignores_comments_and_compares_meaningful_lines(monkeypatch):
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    monkeypatch.setattr(client, "auth", lambda: None)
+    startup = b"! saved at 12:00\r\nip address 192.0.2.1\r\n"
+    running = b"! read at 12:01\nip address 192.0.2.1\n"
+    monkeypatch.setattr(client, "_req", lambda path: (
+        200, {}, startup if path.endswith("startup-config.txt") else running))
+    assert client.configuration_matches() is True
+    monkeypatch.setattr(client, "_req", lambda path: (
+        200, {}, startup if path.endswith("startup-config.txt")
+        else running + b"deny ip 203.0.113.1 any\n"))
+    assert client.configuration_matches() is False
+
+
+def test_unsaved_detection_covers_false_fail_safe_with_different_configs(monkeypatch):
+    client = app.Keenetic("192.0.2.1", "admin", "test-password")
+    monkeypatch.setattr(client, "config_state", lambda: {
+        "fail-safe": {"unsaved": False, "time-left": 0, "rollback": False}})
+    monkeypatch.setattr(client, "configuration_matches", lambda: False)
+    assert client.has_unsaved_changes() is True

@@ -268,10 +268,12 @@ dialog label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
     <h3 id="settingsTitle">Подключение к Keenetic</h3>
     <button type="button" class="dialog-close" data-close-dialog aria-label="Закрыть окно" title="Закрыть">×</button>
   </div>
-  <p class="muted">Пульт исполняет блокировки через RCI API роутера. Пока подключение не настроено, работает режим dry-run — действия только записываются в журнал.</p>
+  <p class="muted">Пульт исполняет блокировки через SSH/CLI или RCI API роутера. Пока подключение не настроено, работает режим dry-run — действия только записываются в журнал.</p>
   <form id="setForm">
     <label>Режим</label>
     <select name="mode"><option value="dryrun">dry-run (без роутера)</option><option value="keenetic">keenetic (боевой)</option></select>
+    <label>Транспорт</label>
+    <select name="router_transport"><option value="ssh">SSH/CLI (без входа в веб-конфигуратор)</option><option value="rci">HTTP RCI (резервный)</option></select>
     <label>Адрес роутера</label>
     <input name="router_host" placeholder="192.168.1.1">
     <label>Логин администратора</label>
@@ -779,6 +781,7 @@ $("#btnSettings").onclick = async () => {
   const s = await api("/api/settings");
   const f = $("#setForm");
   f.mode.value = s.mode; f.router_host.value = s.router_host; f.router_user.value = s.router_user;
+  f.router_transport.value = s.router_transport || "rci";
   f.router_pass.placeholder = s.router_pass_set ? "•••••••• (уже задан)" : "не задан";
   $("#testResult").textContent = "";
   dlgSettings.showModal();
@@ -786,15 +789,18 @@ $("#btnSettings").onclick = async () => {
 $("#setForm").onsubmit = async e => {
   e.preventDefault();
   const f = e.target;
-  const body = {mode:f.mode.value, router_host:f.router_host.value, router_user:f.router_user.value};
+  const body = {mode:f.mode.value, router_host:f.router_host.value, router_user:f.router_user.value,
+    router_transport:f.router_transport.value};
   if (f.router_pass.value) body.router_pass = f.router_pass.value;
   await api("/api/settings", body);
   toast("Настройки сохранены"); dlgSettings.close(); load();
 };
 $("#btnTest").onclick = async () => {
   const f = $("#setForm");
-  if (f.router_pass.value) await api("/api/settings", {router_pass:f.router_pass.value,
-    router_host:f.router_host.value, router_user:f.router_user.value});
+  const settings = {router_host:f.router_host.value, router_user:f.router_user.value,
+    router_transport:f.router_transport.value};
+  if (f.router_pass.value) settings.router_pass = f.router_pass.value;
+  await api("/api/settings", settings);
   $("#testResult").textContent = "Проверяю…";
   const r = await api("/api/test-router", {});
   $("#testResult").textContent = r.ok ? "✓ Связь есть: "+r.router : "✗ "+r.error;

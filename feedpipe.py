@@ -128,7 +128,12 @@ class BB:
 
     def block(self, ind, reason, source):
         return self._req("/api/blocks", {"indicator": ind, "reason": reason,
-                                         "source": source, "ttl_hours": TTL_HOURS})
+                                         "source": source, "ttl_hours": TTL_HOURS,
+                                         "defer_save": True})
+
+    def reconcile(self):
+        """Завершить пакет одним подтверждённым сохранением конфигурации."""
+        return self._req("/api/reconcile", {})
 
 
 def main():
@@ -142,24 +147,34 @@ def main():
     bb.login()
     already = bb.active()
     added = skipped = errors = 0
-    for i in iocs:
-        if added >= MAX_PER_RUN:
-            print(f"feedpipe: достигнут потолок {MAX_PER_RUN} за прогон")
-            break
-        if i["indicator"] in already:
-            skipped += 1
-            continue
-        st, r = bb.block(i["indicator"],
-                         f"{i['info'][:180]}" or f"IOC {i['source']}",
-                         f"feedpipe:{i['source']}")
+    try:
+        for i in iocs:
+            if added >= MAX_PER_RUN:
+                print(f"feedpipe: достигнут потолок {MAX_PER_RUN} за прогон")
+                break
+            if i["indicator"] in already:
+                skipped += 1
+                continue
+            st, r = bb.block(i["indicator"],
+                             f"{i['info'][:180]}" or f"IOC {i['source']}",
+                             f"feedpipe:{i['source']}")
+            if st == 200 and r.get("ok"):
+                added += 1
+                print(f"  + {i['indicator']} (conf {i['confidence']}, {i['source']})")
+            elif st == 409:
+                skipped += 1
+            else:
+                errors += 1
+                print(f"  ! {i['indicator']}: HTTP {st} {r.get('error', '')}")
+    finally:
+        # Вызываем даже при added=0: так повторный запуск завершает save,
+        # если предыдущий процесс был прерван после применения изменений.
+        st, r = bb.reconcile()
         if st == 200 and r.get("ok"):
-            added += 1
-            print(f"  + {i['indicator']} (conf {i['confidence']}, {i['source']})")
-        elif st == 409:
-            skipped += 1
+            print(f"feedpipe: reconcile: {r.get('executor_msg', 'подтверждено')}")
         else:
             errors += 1
-            print(f"  ! {i['indicator']}: HTTP {st} {r.get('error', '')}")
+            print(f"  ! reconcile: HTTP {st} {r.get('error', '')}")
     print(f"feedpipe: добавлено {added}, уже было {skipped}, ошибок {errors}")
 
 

@@ -69,3 +69,68 @@ def test_load_iocs_missing_db(tmp_path, monkeypatch):
         assert False, "ждали SystemExit"
     except SystemExit:
         pass
+
+
+
+def test_bb_defers_individual_save_and_finishes_with_reconcile(monkeypatch):
+    client = feedpipe.BB()
+    calls = []
+
+    def fake_req(path, body=None):
+        calls.append((path, body))
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(client, "_req", fake_req)
+    assert client.block("203.0.113.10", "test", "feedpipe:test")[0] == 200
+    assert client.reconcile()[0] == 200
+    assert calls[0][0] == "/api/blocks"
+    assert calls[0][1]["defer_save"] is True
+    assert calls[1] == ("/api/reconcile", {})
+
+
+def test_main_reconciles_even_without_new_iocs(monkeypatch):
+    monkeypatch.setattr(feedpipe, "load_iocs", lambda: [])
+    calls = []
+
+    class Client:
+        def login(self):
+            calls.append("login")
+
+        def active(self):
+            return set()
+
+        def reconcile(self):
+            calls.append("reconcile")
+            return 200, {"ok": True, "executor_msg": "сохранение не требуется"}
+
+    monkeypatch.setattr(feedpipe, "BB", Client)
+    feedpipe.main()
+    assert calls == ["login", "reconcile"]
+
+
+def test_main_reconciles_when_batch_is_interrupted(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(feedpipe, "load_iocs", lambda: [{
+        "indicator": "203.0.113.10", "itype": "ip", "source": "test",
+        "info": "test", "confidence": 100}])
+    calls = []
+
+    class Client:
+        def login(self):
+            pass
+
+        def active(self):
+            return set()
+
+        def block(self, *args):
+            raise RuntimeError("interrupted test batch")
+
+        def reconcile(self):
+            calls.append("reconcile")
+            return 200, {"ok": True}
+
+    monkeypatch.setattr(feedpipe, "BB", Client)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        feedpipe.main()
+    assert calls == ["reconcile"]

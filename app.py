@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BlockBoard — пульт блокировки индикаторов компрометации (IOC).
 
-Веб-интерфейс + исполнители: Keenetic RCI (reject-маршрут для IP,
+Веб-интерфейс + исполнители: Keenetic SSH/CLI или RCI (ACL deny для IP,
 статическая DNS-запись 0.0.0.0 для домена) и dry-run (только журнал).
 Каждое действие уходит событием в Graylog по GELF UDP.
 
@@ -29,6 +29,8 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+from keenetic_cli import KeeneticCLI, KeeneticCLIError
 
 PORT = int(os.environ.get("BB_PORT", "8098"))
 BB_USER = os.environ.get("BB_USER", "admin")
@@ -202,6 +204,9 @@ class KeeneticError(Exception):
     pass
 
 
+EXECUTOR_ERRORS = (KeeneticError, KeeneticCLIError)
+
+
 class Keenetic:
     """RCI-клиент Keenetic NDMS (x-ndw2-interactive auth)."""
 
@@ -315,54 +320,167 @@ class Keenetic:
         return body.decode(errors="replace")
 
     def _ensure_attached(self):
+        """Подключить ACL к LAN при необходимости; вернуть факт изменения."""
         cfg = self._running_config()
         i = cfg.find(f"interface {self.LAN_IFACE}")
         if i < 0:
             raise KeeneticError(f"интерфейс {self.LAN_IFACE} не найден на роутере")
         block = cfg[i:cfg.find("\n!", i) if cfg.find("\n!", i) > 0 else len(cfg)]
-        if f"ip access-group {self.ACL} in" not in block:
-            self.rci({"interface": {self.LAN_IFACE: {"ip": {"access-group":
-                          [{"acl": self.ACL, "direction": "in"}]}}}})
+        if f"ip access-group {self.ACL} in" in block:
+            return False
+        self.rci({"interface": {self.LAN_IFACE: {"ip": {"access-group":
+                      [{"acl": self.ACL, "direction": "in"}]}}}})
+        return True
+
+    @staticmethod
+    def _delete_acl_rule(rule):
+        return {"access-list": [{
+            "acl": Keenetic.ACL, "action": rule["action"], "protocol": rule["protocol"],
+            "source": rule["source"], "source-mask": rule["source-mask"],
+            "destination": rule["destination"],
+            "destination-mask": rule["destination-mask"], "no": True}]}
+
+    def _acl_state(self):
+        """Управляемые BlockBoard deny-правила и завершающий permit-all."""
+        denies = {}
+        permit_all = None
+        for rule in self._acl_rules():
+            if (rule.get("protocol") != "ip" or rule.get("source") != "0.0.0.0"
+                    or rule.get("source-mask") != "0.0.0.0"):
+                continue
+            destination = rule.get("destination", "")
+            mask = rule.get("destination-mask")
+            if rule.get("action") == "deny" and mask == "255.255.255.255":
+                try:
+                    denies[str(ipaddress.ip_address(destination))] = rule
+                except ValueError:
+                    continue
+            elif (rule.get("action") == "permit" and destination == "0.0.0.0"
+                    and mask == "0.0.0.0"):
+                permit_all = rule
+        return denies, permit_all
 
     def reconcile_acl(self, ips, save=True):
-        """Пересобирает ACL из списка активных IP: deny-правила, затем permit-all.
+        """Применить только различия ACL и при save подтвердить startup-config.
 
-        Порядок критичен: роутер дописывает новые правила в конец,
-        поэтому ACL каждый раз пересоздаётся целиком.
-        save=False — не сохранять startup-config (для автоматических
-        синхронизаций, чтобы не шуметь «configuration saved» в syslog)."""
-        self._ensure_attached()
+        permit-all должен оставаться последним: перед добавлением deny он
+        временно удаляется и затем добавляется обратно. При совпадении ACL
+        никакие изменения на роутер не отправляются. Возвращает changed.
+        """
+        attached = self._ensure_attached()
+        current, permit_all = self._acl_state()
+        desired = {str(ipaddress.ip_address(ip)) for ip in ips}
+        to_add = sorted(desired - set(current))
+        to_remove = [rule for ip, rule in current.items() if ip not in desired]
         cmds = []
-        for r in self._acl_rules():
-            cmds.append({"access-list": [{
-                "acl": self.ACL, "action": r["action"], "protocol": r["protocol"],
-                "source": r["source"], "source-mask": r["source-mask"],
-                "destination": r["destination"],
-                "destination-mask": r["destination-mask"], "no": True}]})
-        for ip in sorted(ips):
-            cmds.append({"access-list": [self._rule(ip)]})
-        cmds.append({"access-list": [self._rule("0.0.0.0", "permit")]})
-        if save:
-            cmds.append({"system": {"configuration": {"save": {}}}})
-        self.rci(*cmds)
+        if to_add and permit_all:
+            cmds.append(self._delete_acl_rule(permit_all))
+        cmds.extend(self._delete_acl_rule(rule) for rule in to_remove)
+        cmds.extend({"access-list": [self._rule(ip)]} for ip in to_add)
+        if to_add or not permit_all:
+            cmds.append({"access-list": [self._rule("0.0.0.0", "permit")]})
+        changed = attached or bool(cmds)
+        if cmds:
+            self.rci(*cmds)
+        if save and (changed or self.has_unsaved_changes()):
+            self.save_config()
+        return changed
 
-    def save_config(self):
-        """Явное сохранение startup-config на роутере."""
-        self.rci({"system": {"configuration": {"save": {}}}})
+    def config_state(self):
+        return self.get("/rci/show/last-change")
+
+    def configuration_matches(self):
+        """Сравнить значимые строки startup-config и running-config.
+
+        Строки комментариев ``!`` содержат разные метки времени даже после
+        успешного сохранения, поэтому в сравнении не участвуют.
+        """
+        self.auth()
+        startup_status, _, startup = self._req("/ci/startup-config.txt")
+        running_status, _, running = self._req("/ci/running-config.txt")
+        if startup_status != 200 or running_status != 200:
+            raise KeeneticError(
+                f"не удалось сравнить конфигурации: startup HTTP {startup_status}, "
+                f"running HTTP {running_status}")
+        meaningful = lambda data: [
+            line for line in data.splitlines() if not line.lstrip().startswith(b"!")]
+        return meaningful(startup) == meaningful(running)
+
+    def has_unsaved_changes(self):
+        state = self.config_state()
+        if (state.get("fail-safe") or {}).get("unsaved"):
+            return True
+        # RCI-изменения могут оставить разные конфигурации даже при unsaved=false.
+        return not self.configuration_matches()
+
+    def save_config(self, timeout=45, poll_interval=0.5):
+        """Дождаться асинхронного save, затем остановить fail-safe через commit.
+
+        Отдельный ``fail-safe commit`` не записывает RCI-изменения, которые сам
+        fail-safe считает сохранёнными. Поэтому сначала вызывается ``save`` и
+        дважды подтверждается совпадение значимых строк конфигураций. Только
+        после этого ``commit`` останавливает запущенный сохранением таймер.
+        """
+        save_command = {"system": {"configuration": {"save": {}}}}
+        commit_command = {"system": {"configuration": {"fail-safe": {"commit": {}}}}}
+        deadline = time.monotonic() + timeout
+        self.rci(save_command)
+        confirmed = False
+        while True:
+            state = self.config_state()
+            fail_safe = state.get("fail-safe") or {}
+            if fail_safe.get("rollback"):
+                raise KeeneticError(f"роутер сообщил rollback: {fail_safe}")
+            if self.configuration_matches():
+                if confirmed:
+                    break
+                confirmed = True
+            else:
+                confirmed = False
+            if time.monotonic() >= deadline:
+                # Не оставляем запущенный таймер при ошибке записи. Различие
+                # конфигураций останется видимым для следующего reconcile.
+                try:
+                    self.rci(commit_command)
+                finally:
+                    raise KeeneticError(
+                        f"сохранение startup-config не подтверждено за {timeout} с: {fail_safe}")
+            time.sleep(poll_interval)
+
+        self.rci(commit_command)
+        confirmed = False
+        while True:
+            state = self.config_state()
+            fail_safe = state.get("fail-safe") or {}
+            if fail_safe.get("rollback"):
+                raise KeeneticError(f"роутер сообщил rollback: {fail_safe}")
+            try:
+                time_left = float(fail_safe.get("time-left") or 0)
+            except (TypeError, ValueError):
+                time_left = -1
+            if (fail_safe.get("unsaved") is False and time_left == 0
+                    and self.configuration_matches()):
+                if confirmed:
+                    return state
+                confirmed = True
+            else:
+                confirmed = False
+            if time.monotonic() >= deadline:
+                raise KeeneticError(
+                    f"сохранение startup-config не подтверждено за {timeout} с: {fail_safe}")
+            time.sleep(poll_interval)
 
     # ---- домены: статические DNS-записи 0.0.0.0 ----
 
     def block_domain(self, domain, save=True):
-        cmds = [{"ip": {"host": {"domain": domain, "address": "0.0.0.0"}}}]
+        self.rci({"ip": {"host": {"domain": domain, "address": "0.0.0.0"}}})
         if save:
-            cmds.append({"system": {"configuration": {"save": {}}}})
-        self.rci(*cmds)
+            self.save_config()
 
     def unblock_domain(self, domain, save=True):
-        cmds = [{"ip": {"host": {"domain": domain, "no": True}}}]
+        self.rci({"ip": {"host": {"domain": domain, "no": True}}})
         if save:
-            cmds.append({"system": {"configuration": {"save": {}}}})
-        self.rci(*cmds)
+            self.save_config()
 
     def static_hosts(self):
         """Текущие статические DNS-записи роутера: {domain: [address,...]}."""
@@ -427,29 +545,66 @@ def allowlist_match(con, indicator, itype):
     return None
 
 
-def get_executor(con):
-    """Возвращает (клиент Keenetic, mode) или (None, 'dryrun').
+def router_transport(con):
+    value = get_setting(con, "router_transport",
+                        os.environ.get("BB_ROUTER_TRANSPORT", "rci"))
+    return value if value in ("rci", "ssh") else "rci"
 
-    Клиент кешируется на уровне процесса: иначе КАЖДАЯ операция
-    (блокировка домена/IP, reconcile) открывала новую RCI-сессию,
-    и роутер писал «admin вошёл в веб-конфигуратор» на каждый вызов —
-    десятки входов в час при прогонах feedpipe. С переиспользованием
-    сессии вход один, пока сессия жива (при истечении auth() сам
-    перелогинится по challenge)."""
+
+def _cli_digest_get(host):
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        row = con.execute("SELECT value FROM settings WHERE key=?",
+                          (f"keenetic_cli_saved_digest:{host}",)).fetchone()
+        return row[0] if row else ""
+    finally:
+        con.close()
+
+
+def _cli_digest_set(host, value):
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        con.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (f"keenetic_cli_saved_digest:{host}", value))
+        con.commit()
+    finally:
+        con.close()
+
+
+def make_executor(host, user, password, transport):
+    if transport == "ssh":
+        return KeeneticCLI(host, user, password,
+                           digest_get=lambda: _cli_digest_get(host),
+                           digest_set=lambda value: _cli_digest_set(host, value))
+    return Keenetic(host, user, password)
+
+
+def get_executor(con):
+    """Вернуть кешированный RCI- или SSH/CLI-клиент и режим keenetic/dryrun.
+
+    Постоянная сессия особенно важна для SSH: FeedPipe и keepalive не должны
+    создавать новый вход на каждую команду. Транспорт входит в ключ кеша,
+    поэтому переключение на RCI остаётся безопасным способом отката.
+    """
     mode = get_setting(con, "mode", "dryrun")
     if mode == "keenetic":
         host = get_setting(con, "router_host")
         user = get_setting(con, "router_user", "admin")
+        transport = router_transport(con)
         pw_b64 = get_setting(con, "router_pass")
         try:
             pw = base64.b64decode(pw_b64).decode() if pw_b64 else ""
         except Exception:
             pw = ""
         if host and pw:
-            key = (host, user, pw)
+            key = (host, user, pw, transport)
             if _EXECUTOR_CACHE["key"] == key and _EXECUTOR_CACHE["client"]:
                 return _EXECUTOR_CACHE["client"], "keenetic"
-            k = Keenetic(host, user, pw)
+            previous = _EXECUTOR_CACHE["client"]
+            if previous and hasattr(previous, "close"):
+                previous.close()
+            k = make_executor(host, user, pw, transport)
             _EXECUTOR_CACHE["key"] = key
             _EXECUTOR_CACHE["client"] = k
             return k, "keenetic"
@@ -464,10 +619,10 @@ _EXECUTOR_LOCK = threading.RLock()
 
 def apply_block(con, indicator, itype, save=True):
     """Блокировка. Для IP вызывать ПОСЛЕ COMMIT записи в БД — ACL строится из БД.
-    save=False — изменения действуют до перезагрузки роутера, но не пишутся
-    в startup-config (автоматические прогоны feedpipe: 50 доменов за раз =
-    50 «configuration saved» в syslog). Персистентность даёт дневной
-    reconcile в sweeper()."""
+
+    save=False разрешён только внутри пакета: вызывающий код обязан затем
+    выполнить reconcile_router(save=True) и подтвердить остановку fail-safe.
+    """
     with _EXECUTOR_LOCK:
         k, mode = get_executor(con)
         if not k:
@@ -476,8 +631,9 @@ def apply_block(con, indicator, itype, save=True):
             if itype == "domain":
                 k.block_domain(indicator, save=save)
                 return True, f"keenetic: {indicator} → 0.0.0.0 (DNS)"
-            return sync_router_acl(con, k, save=save)
-        except KeeneticError as e:
+            ok, msg, _ = sync_router_acl(con, k, save=save)
+            return ok, msg
+        except EXECUTOR_ERRORS as e:
             return False, f"keenetic: ошибка — {e}"
 
 
@@ -491,16 +647,18 @@ def apply_unblock(con, indicator, itype, save=True):
             if itype == "domain":
                 k.unblock_domain(indicator, save=save)
                 return True, f"keenetic: {indicator} разблокирован (DNS)"
-            return sync_router_acl(con, k, save=save)
-        except KeeneticError as e:
+            ok, msg, _ = sync_router_acl(con, k, save=save)
+            return ok, msg
+        except EXECUTOR_ERRORS as e:
             return False, f"keenetic: ошибка — {e}"
 
 
 def sync_router_acl(con, k, save=True):
     ips = [r["indicator"] for r in con.execute(
         "SELECT indicator FROM blocks WHERE active=1 AND itype='ip'").fetchall()]
-    k.reconcile_acl(ips, save=save)
-    return True, f"keenetic: ACL обновлён, активных IP-блокировок: {len(ips)}"
+    changed = k.reconcile_acl(ips, save=save)
+    state = "обновлён" if changed else "уже соответствует БД"
+    return True, f"keenetic: ACL {state}, активных IP-блокировок: {len(ips)}", changed
 
 
 def reconcile_domains(con, k):
@@ -523,6 +681,25 @@ def reconcile_domains(con, k):
             removed += 1
     return added, removed
 
+
+def reconcile_router(con, k, save=True):
+    """Пакетно согласовать домены и ACL, затем один раз подтвердить save.
+
+    Даже при отсутствии новых различий проверяется незавершённый fail-safe:
+    это позволяет безопасно повторить reconcile после прошлой ошибки.
+    """
+    added, removed = reconcile_domains(con, k)
+    _, acl_msg, acl_changed = sync_router_acl(con, k, save=False)
+    changed = bool(added or removed or acl_changed)
+    save_msg = ""
+    if save:
+        if changed or k.has_unsaved_changes():
+            k.save_config()
+            save_msg = "; startup-config сохранён, fail-safe остановлен"
+        else:
+            save_msg = "; сохранение не требуется"
+    return added, removed, f"домены +{added}/-{removed}; {acl_msg}{save_msg}", changed
+
 # ---------------------------------------------------------------- фон: снятие по TTL
 
 YEKT = timezone(timedelta(hours=5))          # Asia/Yekaterinburg, без DST
@@ -531,26 +708,19 @@ _daily_save_state = {"day": None}            # дата последнего д�
 
 
 def daily_reconcile(con):
-    """Раз в сутки (04:17–04:27 по Екатеринбургу): полное согласование роутера
-    с БД (домены + IP-ACL) и ОДНО сохранение startup-config.
-
-    Именно этот save делает персистентными автоматические блокировки feedpipe,
-    которые применяются без save. Один save в день вместо ~50 в час."""
+    """Ежедневная проверка соответствия роутера БД с подтверждением save."""
     with _EXECUTOR_LOCK:
         k, mode = get_executor(con)
         if not k:
             return
         try:
-            added, removed = reconcile_domains(con, k)
-            ok, msg = sync_router_acl(con, k, save=False)
-            k.save_config()
-            detail = f"домены +{added}/-{removed}; {msg}"
+            added, removed, detail, _ = reconcile_router(con, k, save=True)
             log_history(con, "daily-save", "-", "blockboard", detail)
             con.commit()
-            send_gelf("BlockBoard: дневное согласование и сохранение конфигурации",
+            send_gelf("BlockBoard: дневное согласование конфигурации",
                       action="daily-save", result=detail)
             print(f"daily reconcile: {detail}")
-        except KeeneticError as e:
+        except EXECUTOR_ERRORS as e:
             log_history(con, "daily-save", "-", "blockboard", f"ошибка: {e}")
             con.commit()
             send_gelf(f"BlockBoard: ошибка дневного сохранения — {e}", level=3,
@@ -569,32 +739,33 @@ def sweeper():
                 for r in rows:
                     con.execute("UPDATE blocks SET active=0, status='expired' WHERE id=?", (r["id"],))
                 con.commit()
-                # сначала домены (индивидуально), потом один reconcile ACL для IP
-                # save=False: снятия по TTL — автоматические, не пишем startup-config
+                # Все истёкшие записи применяются одним reconcile и одним save.
                 k, mode = get_executor(con)
+                if k:
+                    try:
+                        _, _, msg, _ = reconcile_router(con, k, save=True)
+                        ok = True
+                    except EXECUTOR_ERRORS as e:
+                        ok, msg = False, f"keenetic: ошибка — {e}"
+                else:
+                    ok, msg = True, "dry-run: действие записано, роутер не подключён"
                 for r in rows:
-                    if r["itype"] == "domain":
-                        ok, msg = apply_unblock(con, r["indicator"], r["itype"], save=False)
-                    else:
-                        ok, msg = (apply_unblock(con, r["indicator"], r["itype"], save=False)
-                                   if mode != "dryrun" else
-                                   (True, "dry-run: действие записано, роутер не подключён"))
                     con.execute("UPDATE blocks SET status=?, executor_msg=? WHERE id=?",
                                 ("expired" if ok else "expire-error", msg, r["id"]))
                     log_history(con, "expire", r["indicator"], "blockboard", msg)
-                    # Каждый результат фиксируем до следующего сетевого вызова.
                     con.commit()
                     send_gelf(f"BlockBoard: снят блок по TTL — {r['indicator']}",
                               indicator=r["indicator"], action="expire", result=msg)
-            # keepalive RCI-сессии: лёгкий запрос раз в минуту не даёт сессии
-            # протухнуть по бездействию — иначе каждый час (feedpipe) роутер
-            # писал бы новый вход «admin в веб-конфигуратор»
+            # Keepalive переиспользуемой RCI/SSH-сессии: один лёгкий запрос
+            # в минуту вместо нового входа при каждом запуске FeedPipe.
             with _EXECUTOR_LOCK:
                 k, mode = get_executor(con)
                 if k:
                     try:
-                        k.get("/rci/show/version")
-                    except KeeneticError:
+                        k.show_version()
+                    except EXECUTOR_ERRORS:
+                        if hasattr(k, "close"):
+                            k.close()
                         _EXECUTOR_CACHE["client"] = None  # перелогин при следующем вызове
             # дневное окно: согласование + единственное сохранение конфигурации
             now_yekt = datetime.now(YEKT)
@@ -729,6 +900,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"mode": get_setting(con, "mode", "dryrun"),
                         "router_host": get_setting(con, "router_host", "192.168.1.1"),
                         "router_user": get_setting(con, "router_user", "admin"),
+                        "router_transport": router_transport(con),
                         "router_pass_set": bool(get_setting(con, "router_pass"))})
             con.close()
         else:
@@ -788,13 +960,37 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "keenetic":
                 action = (f"Keenetic: добавить DNS-запись {indicator} → 0.0.0.0"
                           if itype == "domain" else
-                          f"Keenetic: перестроить ACL BlockBoard, добавив deny для {indicator}")
+                          f"Keenetic: обновить ACL BlockBoard, добавив deny для {indicator}")
             else:
                 action = "dry-run: действие будет записано без изменения роутера"
             self._json({"ok": True, "can_block": True, "indicator": indicator,
                         "itype": itype, "ttl_hours": ttl_value,
                         "expires": time.time() + ttl_value * 3600 if ttl_value else None,
                         "mode": mode, "action": action})
+        elif p == "/api/reconcile":
+            con = db()
+            try:
+                with _EXECUTOR_LOCK:
+                    k, mode = get_executor(con)
+                    if not k:
+                        detail = "dry-run: роутер не подключён"
+                        changed = False
+                    else:
+                        _, _, detail, changed = reconcile_router(con, k, save=True)
+                log_history(con, "reconcile", "-", BB_USER, detail)
+                con.commit()
+                send_gelf("BlockBoard: пакетное согласование конфигурации",
+                          action="reconcile", result=detail)
+                self._json({"ok": True, "changed": changed, "executor_msg": detail})
+            except EXECUTOR_ERRORS as e:
+                detail = f"keenetic: ошибка согласования — {e}"
+                log_history(con, "reconcile", "-", BB_USER, detail)
+                con.commit()
+                send_gelf("BlockBoard: ошибка пакетного согласования", level=3,
+                          action="reconcile", result=detail)
+                self._json({"ok": False, "error": detail}, 500)
+            finally:
+                con.close()
         elif p == "/api/blocks":
             b = self._body()
             indicator = (b.get("indicator") or "").strip().lower()
@@ -826,9 +1022,9 @@ class Handler(BaseHTTPRequestHandler):
             # Фиксируем pending ДО сетевого вызова: не держим SQLite write-транзакцию
             # на время обращения к роутеру и сразу делаем дедупликацию видимой другим POST.
             con.commit()
-            # save=True только при ручном действии из панели (клиент шлёт "save": true);
-            # автоматические вызовы (feedpipe) не сохраняют startup-config на каждый домен
-            ok, msg = apply_block(con, indicator, itype, save=bool(b.get("save")))
+            # Обычный API-вызов всегда завершается подтверждённым save.
+            # defer_save предназначен только для FeedPipe, который затем вызывает /api/reconcile.
+            ok, msg = apply_block(con, indicator, itype, save=not bool(b.get("defer_save")))
             con.execute("UPDATE blocks SET active=?, status=?, executor_msg=? WHERE id=?",
                         (1 if ok else 0, "active" if ok else "error", msg, bid))
             log_history(con, "block", indicator, BB_USER, f"{reason} | {msg}")
@@ -923,6 +1119,8 @@ class Handler(BaseHTTPRequestHandler):
             con = db()
             if b.get("mode") in ("dryrun", "keenetic"):
                 set_setting(con, "mode", b["mode"])
+            if b.get("router_transport") in ("rci", "ssh"):
+                set_setting(con, "router_transport", b["router_transport"])
             if b.get("router_host"):
                 set_setting(con, "router_host", b["router_host"].strip())
             if b.get("router_user"):
@@ -938,6 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             con = db()
             host = get_setting(con, "router_host", "192.168.1.1")
             user = get_setting(con, "router_user", "admin")
+            transport = router_transport(con)
             pw_b64 = get_setting(con, "router_pass")
             con.close()
             try:
@@ -946,12 +1145,16 @@ class Handler(BaseHTTPRequestHandler):
                 pw = ""
             if not pw:
                 return self._json({"ok": False, "error": "пароль роутера не задан"}, 400)
+            k = None
             try:
-                k = Keenetic(host, user, pw)
+                k = make_executor(host, user, pw, transport)
                 info = k.show_version()
                 self._json({"ok": True, "router": info})
-            except KeeneticError as e:
+            except EXECUTOR_ERRORS as e:
                 self._json({"ok": False, "error": str(e)})
+            finally:
+                if k and hasattr(k, "close"):
+                    k.close()
         else:
             self._send(404, "not found", "text/plain; charset=utf-8")
 
@@ -972,16 +1175,14 @@ Handler._cookie = _login_with_cookie
 
 def main():
     threading.Thread(target=sweeper, daemon=True).start()
-    # при старте приводим роутер в соответствие с БД (если режим keenetic):
-    # полное согласование доменов + IP-ACL и одно сохранение startup-config
+    # При старте повторяем пакетное согласование, включая незавершённый fail-safe.
     try:
         con = db()
         with _EXECUTOR_LOCK:
             k, mode = get_executor(con)
             if k:
-                added, removed = reconcile_domains(con, k)
-                ok, msg = sync_router_acl(con, k, save=True)
-                print(f"startup reconcile: домены +{added}/-{removed}; {msg}")
+                _, _, detail, _ = reconcile_router(con, k, save=True)
+                print(f"startup reconcile: {detail}")
         con.close()
     except Exception as e:
         print(f"startup reconcile failed: {e}")
