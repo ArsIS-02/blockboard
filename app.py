@@ -704,6 +704,7 @@ def reconcile_router(con, k, save=True):
 
 YEKT = timezone(timedelta(hours=5))          # Asia/Yekaterinburg, без DST
 DAILY_SAVE_MINUTES = range(17, 28)           # окно 04:17–04:27 местного
+HOURLY_SAVE_MINUTES = range(16, 26)          # общее окно FeedPipe и TTL :16–:25
 _daily_save_state = {"day": None}            # дата последнего дневного сохранения
 
 
@@ -727,15 +728,23 @@ def daily_reconcile(con):
                       action="daily-save", result=str(e))
 
 
+def ttl_save_allowed(value):
+    """Совпадает с окном kn_autosave в Graylog (:16–:25 включительно)."""
+    return value.minute in HOURLY_SAVE_MINUTES
+
+
 def sweeper():
     while True:
         time.sleep(60)
         try:
             con = db()
             now = time.time()
+            now_yekt = datetime.now(YEKT)
             rows = con.execute("SELECT * FROM blocks WHERE active=1 AND expires IS NOT NULL "
                                "AND expires<?", (now,)).fetchall()
-            if rows:
+            # TTL снимаются пакетами только в общем окне автосохранений. Это
+            # не задерживает блокировки, а лишь откладывает снятие максимум на час.
+            if rows and ttl_save_allowed(now_yekt):
                 for r in rows:
                     con.execute("UPDATE blocks SET active=0, status='expired' WHERE id=?", (r["id"],))
                 con.commit()
